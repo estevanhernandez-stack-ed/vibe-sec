@@ -72,7 +72,9 @@ Exit codes (CI-safe): `0` clean / `1` findings at-or-above `--min-severity`
 ## Output (three channels)
 
 - **Terminal banner** — severity counts + top findings, masked, tool credited.
-- **JSON report** — `.vibe-sec/state/audit.json`.
+- **JSON report** — `.vibe-sec/state/audit.json`. When that file already holds
+  an audit state (it has a `tier`), the scan never overwrites it: the report
+  goes to `scan.json` beside it.
 - **findings.jsonl** — the append-only cross-plugin handoff sidecar.
 
 ## Special cases

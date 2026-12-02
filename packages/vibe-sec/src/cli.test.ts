@@ -139,3 +139,98 @@ describe.skipIf(!standaloneBuilt)("exit-code parity with the standalone CLI", ()
     expect(reexport).toBe(standalone);
   });
 });
+
+// Regression (review X1-3b): an unknown first argument fell through to the
+// default scan, so `vibe-sec gate` ran the secrets scan, exited on secrets
+// only, and overwrote the audit state in audit.json with the scan report,
+// after which the real gate had no audit to read.
+describe("unknown commands, and the scan report beside an audit state (review X1-3b)", () => {
+  function captureIo(): { io: CliIo; err: () => string; out: () => string } {
+    let err = "";
+    let out = "";
+    return {
+      io: { stdout: (s) => (out += s), stderr: (s) => (err += s), isTty: false },
+      err: () => err,
+      out: () => out,
+    };
+  }
+
+  const auditFile = (): string => path.join(tmp, ".vibe-sec", "state", "audit.json");
+  const scanFile = (): string => path.join(tmp, ".vibe-sec", "state", "scan.json");
+
+  /** The audit state `/vibe-sec:audit` writes: it has a `tier`. */
+  function seedAuditState(): string {
+    const state = {
+      schema_version: 1,
+      scanned_at: new Date().toISOString(),
+      tier: "public-facing",
+      tier_confidence: 0.9,
+      score: 0.4,
+      gate_pass: false,
+      counts: { critical: 1, high: 0, medium: 0, low: 0 },
+      findings_total: 1,
+      tools_used: ["vibe-sec"],
+    };
+    fs.mkdirSync(path.dirname(auditFile()), { recursive: true });
+    const text = JSON.stringify(state, null, 2) + "\n";
+    fs.writeFileSync(auditFile(), text);
+    return text;
+  }
+
+  it("`gate` is an unknown command: exit 2, says so, writes nothing", () => {
+    fs.writeFileSync(path.join(tmp, "config.js"), `const k = "${AWS}";`);
+    const c = captureIo();
+    expect(runCli(["node", "cli", "gate", "--root", tmp], c.io, inHouse)).toBe(2);
+    expect(c.err()).toContain('unknown command "gate"');
+    expect(c.out()).toBe("");
+    expect(fs.existsSync(path.join(tmp, ".vibe-sec"))).toBe(false);
+  });
+
+  it("`gate` leaves an existing audit state byte-identical", () => {
+    const before = seedAuditState();
+    expect(runCli(["node", "cli", "gate", "--root", tmp], silentIo(), inHouse)).toBe(2);
+    expect(fs.readFileSync(auditFile(), "utf8")).toBe(before);
+    expect(fs.existsSync(scanFile())).toBe(false);
+  });
+
+  it("an unknown command after an option, or after `scan`, is still unknown", () => {
+    expect(runCli(["node", "cli", "--root", tmp, "gate"], silentIo(), inHouse)).toBe(2);
+    expect(runCli(["node", "cli", "scan", "posture", "--root", tmp], silentIo(), inHouse)).toBe(2);
+    expect(fs.existsSync(path.join(tmp, ".vibe-sec"))).toBe(false);
+  });
+
+  it("`scan` and the legacy `audit` alias are still the scan", () => {
+    fs.writeFileSync(path.join(tmp, "hello.ts"), "export const x = 1;\n");
+    expect(runCli(["node", "cli", "scan", "--root", tmp], silentIo(), inHouse)).toBe(0);
+    expect(runCli(["node", "cli", "audit", "--root", tmp], silentIo(), inHouse)).toBe(0);
+    expect(runCli(["node", "cli", "--root", tmp, "scan"], silentIo(), inHouse)).toBe(0);
+  });
+
+  it("the scan does not overwrite an audit state: its report goes to scan.json beside it", () => {
+    const before = seedAuditState();
+    fs.writeFileSync(path.join(tmp, "config.js"), `const k = "${AWS}";`);
+    const c = captureIo();
+    expect(runCli(["node", "cli", "--root", tmp], c.io, inHouse)).toBe(1); // exit code unchanged
+    expect(fs.readFileSync(auditFile(), "utf8")).toBe(before);
+    const report = JSON.parse(fs.readFileSync(scanFile(), "utf8"));
+    expect(report.scanner).toBe("vibe-sec");
+    expect(report.findings.length).toBeGreaterThan(0);
+    expect(c.err()).toContain("holds an audit state");
+    expect(c.out()).toContain(path.join(".vibe-sec", "state", "scan.json")); // the banner names the real file
+  });
+
+  it("with no audit state the report path is unchanged: audit.json, overwritten run to run", () => {
+    fs.writeFileSync(path.join(tmp, "hello.ts"), "export const x = 1;\n");
+    runCli(["node", "cli", "--root", tmp], silentIo(), inHouse);
+    expect(JSON.parse(fs.readFileSync(auditFile(), "utf8")).scanner).toBe("vibe-sec");
+    runCli(["node", "cli", "--root", tmp], silentIo(), inHouse); // a scan report has no tier: replaced
+    expect(JSON.parse(fs.readFileSync(auditFile(), "utf8")).scanner).toBe("vibe-sec");
+    expect(fs.existsSync(scanFile())).toBe(false);
+  });
+
+  it.skipIf(!standaloneBuilt)("the built standalone CLI agrees: `gate` exits 2 and touches nothing", () => {
+    const before = seedAuditState();
+    expect(standaloneExit(["gate", "--root", tmp])).toBe(2);
+    expect(fs.readFileSync(auditFile(), "utf8")).toBe(before);
+  });
+});
