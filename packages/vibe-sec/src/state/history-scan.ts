@@ -10,7 +10,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { projectStateDir } from "./paths.js";
+import { projectStateDir, ensureStateDir } from "./paths.js";
 
 /** The cached state of the last history scan. */
 export interface HistoryScanCache {
@@ -58,7 +58,7 @@ export function writeHistoryScanCache(
   app?: string,
 ): void {
   const file = historyScanCachePath(projectRoot, app);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
+  ensureStateDir(path.dirname(file));
   fs.writeFileSync(file, JSON.stringify(cache, null, 2), "utf8");
 }
 

@@ -13,7 +13,7 @@ import {
   type ToolOfRecord,
   type Tier,
 } from "../types.js";
-import { findingsPath } from "./paths.js";
+import { findingsPath, ensureStateDir } from "./paths.js";
 
 /** The locked findings.jsonl record (spec §6). */
 export interface Finding {
@@ -148,7 +148,7 @@ export function appendFindings(
 ): void {
   if (findings.length === 0) return;
   const file = findingsPath(projectRoot, app);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
+  ensureStateDir(path.dirname(file));
   const lines = findings.map((f) => JSON.stringify(f)).join("\n") + "\n";
   fs.appendFileSync(file, lines, "utf8");
 }

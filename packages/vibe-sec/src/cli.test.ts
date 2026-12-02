@@ -103,6 +103,74 @@ describe("CLI exit-code contract", () => {
   });
 });
 
+// Regression (review PS-5): on the gitleaks path the report carried gitleaks'
+// raw `Match` in `preview`, so the full secret was written to audit.json and
+// printed under --json. `.vibe-sec/` was also left for a blanket `git add`.
+describe("the scan report never holds the raw secret (review PS-5)", () => {
+  const gitleaksPresent: ToolProbe = (tool) => ({
+    name: tool,
+    present: tool === "gitleaks",
+    version: tool === "gitleaks" ? "8.30.1" : null,
+  });
+  const gitleaksReport = (): string =>
+    JSON.stringify([
+      {
+        RuleID: "aws-access-token",
+        File: "config.js",
+        StartLine: 1,
+        StartColumn: 12,
+        Secret: AWS,
+        Match: `const k = "${AWS}"`,
+        Description: "Identified a pattern that may indicate AWS credentials.",
+      },
+    ]);
+
+  function initRepoWithLeak(): void {
+    const git = (args: string[]): void => {
+      execFileSync("git", args, { cwd: tmp, stdio: "ignore" });
+    };
+    git(["init", "-q"]);
+    git(["config", "user.email", "test@example.com"]);
+    git(["config", "user.name", "Test"]);
+    git(["config", "commit.gpgsign", "false"]);
+    fs.writeFileSync(path.join(tmp, "config.js"), `const k = "${AWS}";`);
+    git(["add", "-A"]);
+    git(["commit", "-q", "-m", "init"]);
+  }
+
+  it("writes no byte of the secret to audit.json or to --json stdout", () => {
+    initRepoWithLeak();
+    let stdout = "";
+    const io: CliIo = { stdout: (s) => (stdout += s), stderr: () => {}, isTty: false };
+    const code = runCli(["node", "cli", "--root", tmp, "--json"], io, {
+      probe: gitleaksPresent,
+      runner: () => gitleaksReport(),
+    });
+    expect(code).toBe(1);
+    const written = fs.readFileSync(path.join(tmp, ".vibe-sec", "state", "audit.json"), "utf8");
+    expect(JSON.parse(written).toolOfRecord).toBe("gitleaks");
+    expect(JSON.parse(written).findings).toHaveLength(1);
+    expect(written).not.toContain(AWS);
+    expect(stdout).not.toContain(AWS);
+  });
+
+  it("writes .vibe-sec/.gitignore so the state folder is not committed by a blanket git add", () => {
+    initRepoWithLeak();
+    runCli(["node", "cli", "--root", tmp], silentIo(), inHouse);
+    expect(fs.readFileSync(path.join(tmp, ".vibe-sec", ".gitignore"), "utf8")).toBe("*\n");
+    const status = execFileSync("git", ["status", "--porcelain"], { cwd: tmp, encoding: "utf8" });
+    expect(status).not.toContain(".vibe-sec");
+  });
+
+  it("does not write an ignore file for a report sent outside .vibe-sec/", () => {
+    fs.writeFileSync(path.join(tmp, "hello.ts"), "export const x = 1;\n");
+    runCli(["node", "cli", "--root", tmp, "--output", path.join(tmp, "out", "report.json")], silentIo(), inHouse);
+    expect(fs.existsSync(path.join(tmp, "out", "report.json"))).toBe(true);
+    expect(fs.existsSync(path.join(tmp, "out", ".gitignore"))).toBe(false);
+    expect(fs.existsSync(path.join(tmp, ".vibe-sec"))).toBe(false);
+  });
+});
+
 describe.skipIf(!standaloneBuilt)("exit-code parity with the standalone CLI", () => {
   it("clean tree: standalone 0 === re-export 0", () => {
     fs.writeFileSync(path.join(tmp, "hello.ts"), "export const x = 1;\n");

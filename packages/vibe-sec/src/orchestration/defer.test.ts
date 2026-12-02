@@ -100,6 +100,51 @@ describe("gitleaks JSON adapter", () => {
   it("returns [] on unparseable gitleaks output", () => {
     expect(parseGitleaksJson("not json")).toEqual([]);
   });
+
+  // Regression (review PS-5): `preview` was gitleaks' raw `Match`, which is the
+  // source text with the secret in it, so the unmasked key reached audit.json.
+  const anyFieldContains = (f: object, needle: string): boolean =>
+    Object.values(f).some((v) => String(v).includes(needle));
+
+  it("masks the secret inside preview and keeps the surrounding context", () => {
+    const [f] = parseGitleaksJson(
+      JSON.stringify([
+        { RuleID: "aws-access-token", File: "config.js", StartLine: 1, StartColumn: 12, Secret: AWS, Match: `const k = "${AWS}"` },
+      ]),
+    );
+    expect(anyFieldContains(f!, AWS)).toBe(false);
+    expect(f!.preview).toBe(`const k = "${AWS.slice(0, 6)}…${AWS.slice(-4)}"`);
+  });
+
+  it("masks every occurrence when the secret repeats in the match", () => {
+    const [f] = parseGitleaksJson(
+      JSON.stringify([{ RuleID: "aws-access-token", File: "a.js", StartLine: 1, Secret: AWS, Match: `a="${AWS}"; b="${AWS}"` }]),
+    );
+    expect(anyFieldContains(f!, AWS)).toBe(false);
+  });
+
+  it("masks the whole match when gitleaks gives no Secret field", () => {
+    const [f] = parseGitleaksJson(JSON.stringify([{ RuleID: "aws-access-token", File: "a.js", StartLine: 1, Match: AWS }]));
+    expect(anyFieldContains(f!, AWS)).toBe(false);
+  });
+
+  it("masks the whole match when the Secret is not found inside it", () => {
+    const [f] = parseGitleaksJson(
+      JSON.stringify([{ RuleID: "aws-access-token", File: "a.js", StartLine: 1, Secret: AWS, Match: `const k = "${AWS_2}"` }]),
+    );
+    expect(anyFieldContains(f!, AWS)).toBe(false);
+    expect(anyFieldContains(f!, AWS_2)).toBe(false);
+  });
+
+  it("masks before truncating, so a secret straddling the 160-char cut is not half-shown", () => {
+    const pad = "x".repeat(150);
+    const [f] = parseGitleaksJson(
+      JSON.stringify([{ RuleID: "aws-access-token", File: "a.js", StartLine: 1, Secret: AWS, Match: `${pad}"${AWS}"` }]),
+    );
+    expect(f!.preview.length).toBeLessThanOrEqual(160);
+    // Unmasked, characters 7-9 of the key would sit inside the first 160.
+    expect(f!.preview).not.toContain(AWS.slice(0, 9));
+  });
 });
 
 describe("trufflehog JSONL adapter", () => {
