@@ -6,7 +6,8 @@
 // here — the gate consumes what :audit already wrote, so CI runs are fast and
 // reproducible.
 //
-// Exit codes (spec §2.4): 0 pass / 1 fail / 2 error (no cached state, bad tier).
+// Exit codes (spec §2.4): 0 pass / 1 fail / 2 error (no cached state, stale or
+// damaged state, bad tier). Exit 2 is "the gate could not look", never a pass.
 //
 // The per-concern fold:
 //   - rawPassFraction is approximated from the finding density per concern; the
@@ -21,15 +22,18 @@ import {
   type Tier,
   ALL_CONCERNS,
 } from "../types.js";
+import fs from "node:fs";
 import type { Finding } from "../state/findings.js";
-import { readFindingsDeduped } from "../state/findings.js";
-import { readAuditState } from "../state/audit-state.js";
+import { readFindingsDeduped, inspectFindingsFile } from "../state/findings.js";
+import { readAuditState, isAuditFresh } from "../state/audit-state.js";
+import { auditStatePath } from "../state/paths.js";
 import {
   type ConcernResult,
   type GateResult,
   evaluateGate,
   isInScope,
   criticalOverrideConcerns,
+  TIER_THRESHOLDS,
 } from "../scoring/weighted-score.js";
 
 /**
@@ -90,14 +94,29 @@ export interface GateRunResult extends GateResult {
   annotations: string[];
 }
 
+function isTier(t: unknown): t is Tier {
+  return typeof t === "string" && Object.prototype.hasOwnProperty.call(TIER_THRESHOLDS, t);
+}
+
 /**
- * Run the gate against cached state. Returns exit 2 when no audit has been run
- * (the gate has nothing to evaluate) — that's a scanner error, not a pass.
+ * Run the gate against cached state. The gate fails CLOSED: it returns exit 2
+ * (tool error, with the reason) whenever it cannot tell that a fresh audit ran
+ * and left a record it can read. "Did not look" is never reported as a pass:
+ *   - no audit.json, or one that is not JSON;
+ *   - an audit.json that is not an audit state (no tier: `vibe-sec scan` writes
+ *     its report to the same path);
+ *   - an audit older than the 24h freshness window (isAuditFresh);
+ *   - no findings.jsonl beside audit.json. The audit state does not record
+ *     which concerns ran, so a missing findings file cannot be told from an
+ *     audit that never ran. An audit that found nothing leaves an empty file;
+ *   - a findings.jsonl line the gate cannot read (see inspectFindingsFile).
+ * A pinned tier sets the bar. It waives none of the above.
  *
  * @param projectRoot the repo root
  * @param opts.tier   override the cached tier (e.g. a CI-pinned tier)
  * @param opts.githubActions emit GH Actions annotation strings
  * @param opts.notApplicable override the cached not-applicable concern list
+ * @param opts.now    clock for the freshness check (tests)
  */
 export function runGate(
   projectRoot: string,
@@ -106,31 +125,62 @@ export function runGate(
     githubActions?: boolean;
     app?: string;
     notApplicable?: readonly Concern[];
+    now?: number;
   } = {},
 ): GateRunResult {
   const audit = readAuditState(projectRoot, opts.app);
-  const tier = opts.tier ?? audit?.tier;
 
-  // Exit 2 — no cached audit + no pinned tier → nothing to gate.
-  if (!tier) {
-    return {
-      exit: 2,
-      pass: false,
-      score: 0,
-      threshold: 0,
-      blockingConcerns: [],
-      reasons: ["no cached audit found — run /vibe-sec:audit first, or pin a tier"],
-      tier: "prototype",
-      annotations: opts.githubActions
-        ? ["::error::vibe-sec gate: no cached audit found — run /vibe-sec:audit first"]
-        : [],
-    };
+  const toolError = (reason: string): GateRunResult => ({
+    exit: 2,
+    pass: false,
+    score: 0,
+    threshold: 0,
+    blockingConcerns: [],
+    reasons: [reason],
+    tier: isTier(opts.tier) ? opts.tier : isTier(audit?.tier) ? audit.tier : "prototype",
+    annotations: opts.githubActions ? [`::error::vibe-sec gate: ${reason}`] : [],
+  });
+
+  if (!fs.existsSync(auditStatePath(projectRoot, opts.app))) {
+    return toolError("no cached audit found — run /vibe-sec:audit first");
+  }
+  if (!audit || typeof audit !== "object") {
+    return toolError("audit.json is unreadable (not valid JSON) — run /vibe-sec:audit to rewrite it");
+  }
+  if (typeof audit.tier !== "string") {
+    return toolError(
+      "audit.json is not an audit state: it carries no tier (a secrets-scan report is written to the same path) — run /vibe-sec:audit first",
+    );
+  }
+  const tier = opts.tier ?? audit.tier;
+  if (!isTier(tier)) {
+    return toolError(
+      `unknown tier "${String(tier)}" — the tier must be one of ${Object.keys(TIER_THRESHOLDS).join(", ")}`,
+    );
+  }
+  if (!isAuditFresh(audit, opts.now)) {
+    return toolError(
+      `cached audit is stale: scanned_at "${String(audit.scanned_at)}" is unreadable or more than 24h old — re-run /vibe-sec:audit`,
+    );
+  }
+  const findingsFile = inspectFindingsFile(projectRoot, opts.app);
+  if (!findingsFile.exists) {
+    return toolError(
+      "audit.json has no findings.jsonl beside it, so the gate cannot tell a clean audit from one that never ran — re-run /vibe-sec:audit",
+    );
+  }
+  if (findingsFile.problems.length > 0) {
+    const first = findingsFile.problems[0]!;
+    const more = findingsFile.problems.length - 1;
+    return toolError(
+      `findings.jsonl line ${first.line} ${first.problem}${more > 0 ? ` (and ${more} more damaged line${more === 1 ? "" : "s"})` : ""} — the gate will not score a damaged record; re-run /vibe-sec:audit`,
+    );
   }
 
   const findings = readFindingsDeduped(projectRoot, opts.app);
   // Not-applicable concerns (GAP-09): explicit override wins, else the cached
   // audit's record — so headless CI runs honor the applicability gate too.
-  const notApplicable = opts.notApplicable ?? audit?.not_applicable_concerns ?? [];
+  const notApplicable = opts.notApplicable ?? audit.not_applicable_concerns ?? [];
   const results = foldConcernResults(findings, tier, notApplicable);
   const gate = evaluateGate(tier, results);
 

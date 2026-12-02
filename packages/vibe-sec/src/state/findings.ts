@@ -12,6 +12,7 @@ import {
   type Severity,
   type ToolOfRecord,
   type Tier,
+  ALL_CONCERNS,
 } from "../types.js";
 import { findingsPath } from "./paths.js";
 
@@ -146,11 +147,63 @@ export function appendFindings(
   findings: readonly Finding[],
   app?: string,
 ): void {
-  if (findings.length === 0) return;
   const file = findingsPath(projectRoot, app);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const lines = findings.map((f) => JSON.stringify(f)).join("\n") + "\n";
+  // An empty batch still leaves the file behind (appending nothing creates it
+  // when absent): findings.jsonl existing is the record that an audit ran. The
+  // gate reads its absence as "nothing ran", never as "clean".
+  const lines = findings.length === 0 ? "" : findings.map((f) => JSON.stringify(f)).join("\n") + "\n";
   fs.appendFileSync(file, lines, "utf8");
+}
+
+export interface FindingsFileProblem {
+  /** 1-based line number in findings.jsonl. */
+  line: number;
+  problem: string;
+}
+
+/**
+ * Strict look at findings.jsonl, for the gate. readFindings() skips a line it
+ * cannot parse so a report still renders; the gate must not, because the
+ * skipped line may be the Critical that blocks. A non-blank line is a problem
+ * when it is not JSON, or when it parses but is not a finding the gate can
+ * place: no `id`, an unknown `primary_concern`, or an unknown
+ * `severity_tier_adjusted`. Only the fields the gate reads are checked.
+ */
+export function inspectFindingsFile(
+  projectRoot: string,
+  app?: string,
+): { exists: boolean; problems: FindingsFileProblem[] } {
+  const file = findingsPath(projectRoot, app);
+  if (!fs.existsSync(file)) return { exists: false, problems: [] };
+  const problems: FindingsFileProblem[] = [];
+  const concerns = new Set<string>(ALL_CONCERNS);
+  fs.readFileSync(file, "utf8")
+    .split("\n")
+    .forEach((raw, i) => {
+      const trimmed = raw.trim();
+      if (!trimmed) return;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        problems.push({ line: i + 1, problem: "is not valid JSON" });
+        return;
+      }
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+        problems.push({ line: i + 1, problem: "is not a finding object" });
+        return;
+      }
+      const o = parsed as Record<string, unknown>;
+      if (typeof o.id !== "string" || o.id.length === 0) {
+        problems.push({ line: i + 1, problem: "has no id" });
+      } else if (typeof o.primary_concern !== "string" || !concerns.has(o.primary_concern)) {
+        problems.push({ line: i + 1, problem: "has no known primary_concern" });
+      } else if (!SEVERITIES.has(o.severity_tier_adjusted as Severity)) {
+        problems.push({ line: i + 1, problem: "has no known severity_tier_adjusted" });
+      }
+    });
+  return { exists: true, problems };
 }
 
 /**

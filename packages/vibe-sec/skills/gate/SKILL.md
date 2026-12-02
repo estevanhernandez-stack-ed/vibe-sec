@@ -16,7 +16,24 @@ Read `${CLAUDE_PLUGIN_ROOT}/skills/guide/SKILL.md` first.
 `/vibe-sec:gate` is the CI-safe gate. Deterministic, headless, no agent
 reasoning in the decision path — it reads cached state and returns an exit code.
 It does **not** re-scan; it consumes what `/vibe-sec:audit` already wrote, so CI
-runs are fast and reproducible. Run `:audit` first, or pin a tier.
+runs are fast and reproducible. Run `:audit` first. A pinned tier sets the bar;
+it does not stand in for the audit.
+
+## Fail closed: "did not look" is exit 2, never a pass
+
+Before any scoring, check the state. Each of these is exit `2` with the reason
+stated, and a pinned tier waives none of them:
+
+- there is no `.vibe-sec/state/audit.json`, or it is not valid JSON;
+- `audit.json` is not an audit state: it carries no `tier` (`/vibe-sec:scan`
+  writes its secrets report to the same path);
+- the audit is stale: `scanned_at` is unreadable or more than 24 hours old;
+- there is no `findings.jsonl` beside `audit.json`. The audit state does not
+  record which concerns ran, so a missing findings file cannot be told from an
+  audit that never ran. An audit that found nothing leaves an empty file;
+- a `findings.jsonl` line is not valid JSON, or is not a finding the gate can
+  place (no `id`, an unknown `primary_concern` or `severity_tier_adjusted`).
+  Never skip a damaged line: it may be the Critical that blocks.
 
 ## The decision (spec §2.4)
 
@@ -49,7 +66,7 @@ concern by itself, which is why the first rule exists.
 
 - `0` — pass (meets the tier bar, no blocking findings)
 - `1` — fail (below threshold, a High/Critical in a mandatory concern, or one of the two hard rules)
-- `2` — scanner error (no cached audit + no pinned tier, bad tier, unreadable state)
+- `2` — tool error: the gate could not look (no audit, stale audit, not an audit state, no or damaged `findings.jsonl`, unknown tier)
 
 ## GitHub Actions annotations
 
