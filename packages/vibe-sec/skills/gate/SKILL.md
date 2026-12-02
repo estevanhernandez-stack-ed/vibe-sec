@@ -19,6 +19,25 @@ It does **not** re-scan; it consumes what `/vibe-sec:audit` already wrote, so CI
 runs are fast and reproducible. Run `:audit` first. A pinned tier sets the bar;
 it does not stand in for the audit.
 
+## Where the tier comes from
+
+The gate does not classify and does not guess. A tier reaches it one of two
+ways:
+
+- **The audit state.** `/vibe-sec:audit` writes the tier it classified into
+  `.vibe-sec/state/audit.json`. This is the default.
+- **The user states it.** "Pinning a tier" means exactly this: the user names
+  the tier for this gate run ("gate this at customer-facing-saas") and you pass
+  it in the gate call, `runGate(projectRoot, { tier })`. A stated tier wins over
+  the one in `audit.json`. There is no flag, config key or profile setting that
+  pins a tier today.
+
+If neither gives a tier, the gate is exit `2` and the reason tells the user to
+state the tier. Never fill the gap yourself, and never fall back to Prototype:
+it is the most lenient bar, so a silent default passes what the real tier
+blocks. Ask which of the five tiers applies (prototype, internal,
+public-facing, customer-facing-saas, regulated), then run `/vibe-sec:audit`.
+
 ## Fail closed: "did not look" is exit 2, never a pass
 
 Before any scoring, check the state. Each of these is exit `2` with the reason
@@ -66,7 +85,7 @@ concern by itself, which is why the first rule exists.
 
 - `0` — pass (meets the tier bar, no blocking findings)
 - `1` — fail (below threshold, a High/Critical in a mandatory concern, or one of the two hard rules)
-- `2` — tool error: the gate could not look (no audit, stale audit, not an audit state, no or damaged `findings.jsonl`, unknown tier)
+- `2` — tool error: the gate could not look (no audit, stale audit, not an audit state, no or damaged `findings.jsonl`, no tier or an unknown one)
 
 ## GitHub Actions annotations
 
@@ -81,7 +100,8 @@ When `GITHUB_ACTIONS=true`, emit workflow-command annotations:
 
 The gate is built TypeScript: `runGate(projectRoot, { tier?, githubActions? })`
 in `src/gate/run-gate.ts`. It returns `{ exit, pass, score, threshold,
-blockingConcerns, reasons, tier, annotations }`. The CLI surface drives it
+blockingConcerns, reasons, tier, annotations }`. On exit `2`, `tier` is the tier
+that was in force, or `null` when there was none. The CLI surface drives it
 headless — print the annotations, exit with the code. No fabricated findings,
 no agent in the loop; the gate must be reproducible byte-for-byte across runs.
 

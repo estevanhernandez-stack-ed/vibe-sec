@@ -89,7 +89,12 @@ export function foldConcernResults(
 const NAMED_PER_CONCERN = 3;
 
 export interface GateRunResult extends GateResult {
-  tier: Tier;
+  /**
+   * The tier the gate ran at. On a tool error (exit 2) it is the tier that was
+   * in force, or null when there was none: no tier is never reported as
+   * Prototype.
+   */
+  tier: Tier | null;
   /** GitHub Actions annotation lines (emitted when GITHUB_ACTIONS=true). */
   annotations: string[];
 }
@@ -97,6 +102,16 @@ export interface GateRunResult extends GateResult {
 function isTier(t: unknown): t is Tier {
   return typeof t === "string" && Object.prototype.hasOwnProperty.call(TIER_THRESHOLDS, t);
 }
+
+/**
+ * Appended to the reason when a tier came from nowhere: not from the caller,
+ * not from the audit state. The gate does not classify and does not guess; the
+ * classifier's no-signal answer is Prototype, the most lenient bar, so a
+ * silent default would pass what a real tier blocks.
+ */
+const STATE_THE_TIER =
+  `, and no tier was stated for this gate run. The gate does not guess a tier and never defaults to Prototype: ` +
+  `state the tier (${Object.keys(TIER_THRESHOLDS).join(", ")}), then run /vibe-sec:audit so the audit state records it`;
 
 /**
  * Run the gate against cached state. The gate fails CLOSED: it returns exit 2
@@ -111,6 +126,10 @@ function isTier(t: unknown): t is Tier {
  *     audit that never ran. An audit that found nothing leaves an empty file;
  *   - a findings.jsonl line the gate cannot read (see inspectFindingsFile).
  * A pinned tier sets the bar. It waives none of the above.
+ *
+ * The tier comes from the caller (`opts.tier`, a tier the user stated) or from
+ * the audit state, in that order. When neither has one the gate exits 2 and
+ * the reason says to state the tier. It never falls back to Prototype.
  *
  * @param projectRoot the repo root
  * @param opts.tier   override the cached tier (e.g. a CI-pinned tier)
@@ -129,6 +148,7 @@ export function runGate(
   } = {},
 ): GateRunResult {
   const audit = readAuditState(projectRoot, opts.app);
+  const tierInForce: unknown = opts.tier ?? audit?.tier;
 
   const toolError = (reason: string): GateRunResult => ({
     exit: 2,
@@ -137,19 +157,24 @@ export function runGate(
     threshold: 0,
     blockingConcerns: [],
     reasons: [reason],
-    tier: isTier(opts.tier) ? opts.tier : isTier(audit?.tier) ? audit.tier : "prototype",
+    tier: isTier(tierInForce) ? tierInForce : null,
     annotations: opts.githubActions ? [`::error::vibe-sec gate: ${reason}`] : [],
   });
+  // With no tier from the caller, a missing or tier-less audit state means no
+  // tier anywhere: say so, and say what to do about it.
+  const noAudit = (what: string, withTier: string): GateRunResult =>
+    toolError(opts.tier === undefined ? what + STATE_THE_TIER : `${what} — ${withTier}`);
 
   if (!fs.existsSync(auditStatePath(projectRoot, opts.app))) {
-    return toolError("no cached audit found — run /vibe-sec:audit first");
+    return noAudit("no cached audit found", "run /vibe-sec:audit first");
   }
   if (!audit || typeof audit !== "object") {
-    return toolError("audit.json is unreadable (not valid JSON) — run /vibe-sec:audit to rewrite it");
+    return noAudit("audit.json is unreadable (not valid JSON)", "run /vibe-sec:audit to rewrite it");
   }
   if (typeof audit.tier !== "string") {
-    return toolError(
-      "audit.json is not an audit state: it carries no tier (a secrets-scan report is written to the same path) — run /vibe-sec:audit first",
+    return noAudit(
+      "audit.json is not an audit state: it carries no tier (a secrets-scan report is written to the same path)",
+      "run /vibe-sec:audit first",
     );
   }
   const tier = opts.tier ?? audit.tier;

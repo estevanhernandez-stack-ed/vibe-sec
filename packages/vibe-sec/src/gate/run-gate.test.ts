@@ -396,3 +396,82 @@ describe("gate — fails closed on missing, stale or damaged state (review PS-3,
     expect(res.reasons[0]).toContain("tier");
   });
 });
+
+// Regression (review PS-7): with no signals the classifier lands on Prototype,
+// the most lenient bar, and the gate's own no-tier error reported
+// `tier: "prototype"`. The gate never guesses: a tier comes from the audit
+// state or from the caller, and when neither has one it is a tool error whose
+// reason tells the user to state the tier.
+describe("gate — no tier is a tool error, not Prototype (review PS-7)", () => {
+  const FIVE = ["prototype", "internal", "public-facing", "customer-facing-saas", "regulated"];
+
+  function expectStateTheTier(res: ReturnType<typeof runGate>): void {
+    expect(res.exit).toBe(2);
+    expect(res.pass).toBe(false);
+    expect(res.reasons).toHaveLength(1);
+    expect(res.reasons[0]).toMatch(/state the tier/);
+    expect(res.reasons[0]).toMatch(/does not guess/);
+    expect(res.reasons[0]).toMatch(/never defaults to Prototype/);
+    for (const t of FIVE) expect(res.reasons[0]).toContain(t);
+    expect(res.tier).toBeNull();
+  }
+
+  it("no audit.json and no tier from the caller", () => {
+    const res = runGate(tmp);
+    expectStateTheTier(res);
+    expect(res.reasons[0]).toContain("no cached audit");
+  });
+
+  it("an audit.json that carries no tier, and no tier from the caller", () => {
+    seedAudit("internal");
+    const state = JSON.parse(fs.readFileSync(auditStatePath(tmp), "utf8"));
+    delete state.tier;
+    fs.writeFileSync(auditStatePath(tmp), JSON.stringify(state));
+    appendFindings(tmp, []);
+    expectStateTheTier(runGate(tmp));
+  });
+
+  it("a null tier in audit.json is no tier", () => {
+    seedAudit("internal");
+    const state = JSON.parse(fs.readFileSync(auditStatePath(tmp), "utf8"));
+    fs.writeFileSync(auditStatePath(tmp), JSON.stringify({ ...state, tier: null }));
+    appendFindings(tmp, []);
+    expectStateTheTier(runGate(tmp));
+  });
+
+  it("says the same thing in the GitHub Actions annotation", () => {
+    const res = runGate(tmp, { githubActions: true });
+    expect(res.annotations).toEqual([`::error::vibe-sec gate: ${res.reasons[0]}`]);
+  });
+
+  it("a tool error never reports a placeholder tier: it reports the tier in force, or null", () => {
+    // Tier known from the caller, audit missing.
+    expect(runGate(tmp, { tier: "regulated" }).tier).toBe("regulated");
+    // Tier known from the audit state, audit stale.
+    writeAuditState(tmp, {
+      schema_version: 1,
+      scanned_at: "2026-06-01T00:00:00.000Z",
+      tier: "customer-facing-saas",
+      tier_confidence: 0.9,
+      score: 1,
+      gate_pass: true,
+      counts: { critical: 0, high: 0, medium: 0, low: 0 },
+      findings_total: 0,
+      tools_used: [],
+    });
+    const stale = runGate(tmp);
+    expect(stale.exit).toBe(2);
+    expect(stale.tier).toBe("customer-facing-saas");
+    // A tier that is not one of the five is not a tier.
+    expect(runGate(tmp, { tier: "enterprise" as Tier }).tier).toBeNull();
+  });
+
+  it("a tier stated by the caller is used as given, with the audit present", () => {
+    seedAudit("prototype");
+    appendFindings(tmp, [mk("auth-model", "high")]);
+    expect(runGate(tmp).exit).toBe(0); // Prototype, as the audit recorded
+    const res = runGate(tmp, { tier: "customer-facing-saas" });
+    expect(res.tier).toBe("customer-facing-saas");
+    expect(res.exit).toBe(1);
+  });
+});
