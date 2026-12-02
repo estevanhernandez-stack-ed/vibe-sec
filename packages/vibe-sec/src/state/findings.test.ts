@@ -11,6 +11,7 @@ import {
   makeFinding,
   dedupeByLocation,
   normalizePath,
+  inspectFindingsFile,
   type Finding,
 } from "./findings.js";
 import { findingsPath } from "./paths.js";
@@ -171,5 +172,51 @@ describe("dedupeByLocation — multi-root duplicate collapse (regression)", () =
     // "a/foo.js" ends with "foo.js" but boundary check uses ofoo.js vs foo.js:
     // "ofoo.js" does not end on a "/" boundary relative to "a/foo.js" tail.
     expect(dedupeByLocation([a, b])).toHaveLength(2);
+  });
+});
+
+// Review PS-3: the gate treats a missing findings.jsonl as "no audit ran", so
+// an audit that found nothing has to leave the file behind, and the gate needs
+// a read that reports damage instead of skipping it.
+describe("findings.jsonl as the record that an audit ran (review PS-3)", () => {
+  it("appendFindings with nothing to append still creates an empty file", () => {
+    expect(fs.existsSync(findingsPath(tmp))).toBe(false);
+    appendFindings(tmp, []);
+    expect(fs.readFileSync(findingsPath(tmp), "utf8")).toBe("");
+    expect(readFindings(tmp)).toEqual([]);
+  });
+
+  it("appendFindings with nothing to append leaves existing findings alone", () => {
+    appendFinding(tmp, fixtureFinding("sec-001"));
+    const before = fs.readFileSync(findingsPath(tmp), "utf8");
+    appendFindings(tmp, []);
+    expect(fs.readFileSync(findingsPath(tmp), "utf8")).toBe(before);
+  });
+
+  it("inspectFindingsFile reports a missing file, and a clean one", () => {
+    expect(inspectFindingsFile(tmp)).toEqual({ exists: false, problems: [] });
+    appendFindings(tmp, [fixtureFinding("sec-001"), fixtureFinding("sec-002")]);
+    expect(inspectFindingsFile(tmp)).toEqual({ exists: true, problems: [] });
+  });
+
+  it("inspectFindingsFile names each line the gate cannot read", () => {
+    appendFinding(tmp, fixtureFinding("sec-001"));
+    const bad = [
+      "{ truncated",
+      "42",
+      JSON.stringify({ ...fixtureFinding("sec-x"), id: "" }),
+      JSON.stringify({ ...fixtureFinding("sec-y"), primary_concern: "vibes" }),
+      JSON.stringify({ ...fixtureFinding("sec-z"), severity_tier_adjusted: "spicy" }),
+    ];
+    fs.appendFileSync(findingsPath(tmp), "\n" + bad.join("\n") + "\n");
+    const { problems } = inspectFindingsFile(tmp);
+    expect(problems.map((p) => p.line)).toEqual([3, 4, 5, 6, 7]);
+    expect(problems.map((p) => p.problem)).toEqual([
+      "is not valid JSON",
+      "is not a finding object",
+      "has no id",
+      "has no known primary_concern",
+      "has no known severity_tier_adjusted",
+    ]);
   });
 });

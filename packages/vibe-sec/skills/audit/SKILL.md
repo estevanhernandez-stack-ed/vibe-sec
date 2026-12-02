@@ -89,7 +89,9 @@ deterministic TypeScript detectors. Lead with the verdict, then the bands.
    appends to `.vibe-sec/state/findings.jsonl`. One finding owns exactly one
    `primary_concern` (the deepest-domain owner); cross-references go to
    `secondary_concerns[]`. The weighted-score reader dedupes by id, so the same
-   finding counts once even when several concerns tag it.
+   finding counts once even when several concerns tag it. Write the file even
+   when the audit found nothing (an empty `findings.jsonl`): the gate reads a
+   missing file as "no audit ran" and exits 2.
 
 4. **Compute the weighted score** with the severity amplifier applied
    (Critical → 0.5 cap, High → 0.8 cap per concern). Skipped concerns are out of
