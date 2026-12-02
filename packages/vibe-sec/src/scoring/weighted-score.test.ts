@@ -127,3 +127,86 @@ describe("gate decision rules", () => {
     expect(gate.pass).toBe(false);
   });
 });
+
+// Regression (review PS-2). The SKILLs state two hard rules the gate did not
+// keep: "97% clean but one committed key still fails", and at Prototype
+// "Critical in concerns 1/2/7 (LLM-burn) fails regardless". One concern is
+// floored at 0.5 inside an average over 9 to 11, so the score alone cannot
+// fail on it; secret-detection was mandatory only at Regulated; and
+// rate-limiting (concern 7) is out of scope at Prototype, so it was dropped
+// before the rule ran.
+describe("critical findings that fail the gate whatever the score (review PS-2)", () => {
+  const ALL_TIERS = ["prototype", "internal", "public-facing", "customer-facing-saas", "regulated"] as const;
+  const DETECTOR_CONCERNS = [
+    "dependency-cve",
+    "secret-detection",
+    "owasp-survey",
+    "crypto-pii",
+    "config-posture",
+    "supply-chain",
+    "rate-limiting",
+    "auth-model",
+  ] as const;
+
+  /** Every detector concern clean except the ones overridden. */
+  function cleanExcept(over: Partial<Record<(typeof DETECTOR_CONCERNS)[number], ConcernResult["severities"]>>): ConcernResult[] {
+    return DETECTOR_CONCERNS.map((concern) => {
+      const severities = over[concern] ?? [];
+      return { concern, rawPassFraction: severities.length ? 0.9 : 1, severities };
+    });
+  }
+
+  it.each(ALL_TIERS)("one Critical in secret-detection fails at %s", (tier) => {
+    const gate = evaluateGate(tier, cleanExcept({ "secret-detection": ["critical"] }));
+    expect(gate.pass).toBe(false);
+    expect(gate.exit).toBe(1);
+    expect(gate.blockingConcerns).toContain("secret-detection");
+    expect(gate.reasons.some((r) => r.includes("secret-detection"))).toBe(true);
+  });
+
+  it("names the every-tier rule in the reason below Regulated", () => {
+    const gate = evaluateGate("internal", cleanExcept({ "secret-detection": ["critical"] }));
+    expect(gate.reasons).toContain('critical finding in "secret-detection" fails the gate at every tier');
+  });
+
+  it("does not change the weighted score: the same inputs score what they scored before", () => {
+    const results = cleanExcept({ "secret-detection": ["critical"] });
+    const gate = evaluateGate("public-facing", results);
+    expect(gate.score).toBe(weightedScore("public-facing", results).score);
+    expect(gate.score).toBeGreaterThanOrEqual(TIER_THRESHOLDS["public-facing"]); // the score alone would pass
+  });
+
+  it("is Critical-only: a High in secret-detection does not hard-fail below Regulated", () => {
+    for (const tier of ["internal", "public-facing", "customer-facing-saas"] as const) {
+      const gate = evaluateGate(tier, cleanExcept({ "secret-detection": ["high"] }));
+      expect(gate.blockingConcerns).not.toContain("secret-detection");
+      expect(gate.pass).toBe(true);
+    }
+  });
+
+  it("Prototype fails on a Critical in rate-limiting (concern 7) though it is out of scope there", () => {
+    expect(isInScope("rate-limiting", "prototype")).toBe(false);
+    const results: ConcernResult[] = [
+      { concern: "secret-detection", rawPassFraction: 1, severities: [] },
+      { concern: "auth-model", rawPassFraction: 1, severities: [] },
+      { concern: "rate-limiting", rawPassFraction: 0.9, severities: ["critical"] },
+    ];
+    const gate = evaluateGate("prototype", results);
+    expect(gate.pass).toBe(false);
+    expect(gate.exit).toBe(1);
+    expect(gate.blockingConcerns).toContain("rate-limiting");
+    expect(gate.score).toBe(1); // still out of the denominator
+  });
+
+  it("Prototype still fails on a Critical in dependency-cve (concern 1)", () => {
+    const gate = evaluateGate("prototype", cleanExcept({ "dependency-cve": ["critical"] }));
+    expect(gate.blockingConcerns).toContain("dependency-cve");
+  });
+
+  it("does not widen the Prototype rule to other concerns or to other tiers", () => {
+    // owasp-survey is out of scope at Prototype and is not one of 1/2/7.
+    expect(evaluateGate("prototype", cleanExcept({ "owasp-survey": ["critical"] })).pass).toBe(true);
+    // Internal has no mandatory concerns; a dependency-cve Critical there is score-only, as before.
+    expect(evaluateGate("internal", cleanExcept({ "dependency-cve": ["critical"] })).pass).toBe(true);
+  });
+});

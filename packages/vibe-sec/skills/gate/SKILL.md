@@ -31,13 +31,24 @@ tier, folds findings into per-concern results, and applies:
 | Customer-facing SaaS | weighted ≥80% **and** no High/Critical in 1, 3, 4, 5, 6, 7, 8 |
 | Regulated | weighted ≥90% **and** no High anywhere except #9 (threat-model is advisory) |
 
+Two hard rules sit on top of the table and hold whatever the score says:
+
+- **A Critical in secret-detection (concern 2) fails the gate at every tier.**
+  "97% clean but one committed key" still fails, at Internal, Public-facing and
+  Customer-facing SaaS as much as at Prototype and Regulated.
+- **At Prototype, a Critical in concerns 1, 2 or 7 fails regardless.** Concern 7
+  (rate-limiting) is otherwise out of scope at Prototype. The unauthenticated
+  LLM endpoint is the Critical it carries there, and it is checked before
+  out-of-scope concerns are dropped from the score.
+
 The severity amplifier (Critical → 0.5, High → 0.8 cap per concern) is applied
-inside the weighted score, so "97% clean but one committed key" still fails.
+inside the weighted score. It lowers the score. It cannot fail the gate on one
+concern by itself, which is why the first rule exists.
 
 ## Exit codes
 
 - `0` — pass (meets the tier bar, no blocking findings)
-- `1` — fail (below threshold, or a High/Critical in a mandatory concern)
+- `1` — fail (below threshold, a High/Critical in a mandatory concern, or one of the two hard rules)
 - `2` — scanner error (no cached audit + no pinned tier, bad tier, unreadable state)
 
 ## GitHub Actions annotations
