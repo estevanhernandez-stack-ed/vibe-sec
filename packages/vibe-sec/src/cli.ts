@@ -53,7 +53,8 @@ Usage:
 
 Options:
   -r, --root <dir>         Root directory to scan                (default: cwd)
-  -o, --output <file>      JSON report path                      (default: .vibe-sec/state/audit.json)
+  -o, --output <file>      JSON report path                      (default: .vibe-sec/state/audit.json;
+                           scan.json beside it when that file holds an audit state)
       --min-severity <lv>  Exit 1 at or above this level         (default: high)
                            Values: critical | high | medium | low
       --json               Print only JSON, no banner
@@ -119,6 +120,16 @@ export interface CliIo {
   isTty: boolean;
 }
 
+/** True when `file` is JSON holding an audit state (an object with a `tier` key), not a scan report. */
+function holdsAuditState(file: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) && "tier" in parsed;
+  } catch {
+    return false; // absent or not JSON: nothing to protect
+  }
+}
+
 const defaultIo: CliIo = {
   stdout: (s) => process.stdout.write(s),
   stderr: (s) => process.stderr.write(s),
@@ -160,6 +171,18 @@ export function runCli(
     return 2;
   }
 
+  // The only commands are `scan` (the default) and its legacy alias `audit`.
+  // Anything else used to fall through to the scan, so `vibe-sec gate` ran a
+  // secrets scan and overwrote the audit state. It is an error now, and nothing
+  // is read or written.
+  const [firstPositional, ...morePositionals] = parsed.positionals;
+  const strayCommand =
+    firstPositional === "scan" || firstPositional === "audit" ? morePositionals[0] : firstPositional;
+  if (strayCommand !== undefined) {
+    io.stderr(`error: unknown command "${strayCommand}"\n\n${usage()}`);
+    return 2;
+  }
+
   if (parsed.values.help) {
     io.stdout(usage());
     return 0;
@@ -198,7 +221,16 @@ export function runCli(
     findings,
   };
 
-  const outPath = path.resolve(root, outRel);
+  // The audit state lives at the default report path too. Never overwrite it:
+  // when the target already holds one (it has a `tier`), the scan report goes to
+  // scan.json beside it and the audit state is left byte-identical.
+  const wantedPath = path.resolve(root, outRel);
+  const outPath = holdsAuditState(wantedPath) ? path.join(path.dirname(wantedPath), "scan.json") : wantedPath;
+  if (outPath !== wantedPath) {
+    io.stderr(
+      `note: ${path.relative(root, wantedPath) || wantedPath} holds an audit state; scan report written to ${path.relative(root, outPath) || outPath} instead\n`,
+    );
+  }
   try {
     fs.mkdirSync(path.dirname(outPath), { recursive: true });
     fs.writeFileSync(outPath, JSON.stringify(report, null, 2));
