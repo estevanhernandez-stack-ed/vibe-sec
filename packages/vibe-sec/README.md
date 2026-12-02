@@ -6,9 +6,9 @@ Vibe-coded applications ship with a predictable, classifiable set of security ga
 
 ## Status
 
-**Framework drafted. Implementation pending.** See [framework.md](./framework.md) for the full thesis, scanner taxonomy, fix engine design, and v1 scope.
+Vibe Sec is a Claude Code plugin: nine commands whose SKILLs carry the rules for a tier-calibrated security audit across twelve concerns (secrets, dependencies, auth, config and the rest), plus a pass/fail gate, fix routing and a threat model. The TypeScript in `src/` implements the detectors, the scoring and the gate, but a marketplace install does not include a built copy of it, so there the agent does the work by reading your repo against those rules, and says so in its output. Known limits: the code detectors read JavaScript and TypeScript only, a concern that cannot be assessed on your stack is reported as not assessed (the score does not lower for it, so read the report and not only the number), and the gate exits 2 when there is no fresh audit to read.
 
-Version `0.0.1` is reserved for the first working implementation. Until then, this package exists to establish the marketplace slot and document the design.
+[framework.md](./framework.md) is the original design thesis. Where it and this section differ, this section is current.
 
 ## What it will do (v1)
 

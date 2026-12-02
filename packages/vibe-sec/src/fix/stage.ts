@@ -9,7 +9,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { Finding } from "../state/findings.js";
-import { pendingFixesDir } from "../state/paths.js";
+import { pendingFixesDir, ensureStateDir } from "../state/paths.js";
 
 export interface StagedFix {
   /** The finding this diff remediates. */
@@ -44,7 +44,7 @@ export function stageFix(
   app?: string,
 ): StagedFix {
   const dir = pendingFixesDir(projectRoot, app);
-  fs.mkdirSync(dir, { recursive: true });
+  ensureStateDir(dir);
   const filename = stagedFixFilename(finding);
   const filePath = path.join(dir, filename);
 

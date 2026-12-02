@@ -2,6 +2,7 @@
 // win32 + posix safe via node:path + node:os. No path is hardcoded with a
 // separator; everything routes through path.join / path.resolve.
 
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -26,6 +27,33 @@ export function projectStateDir(projectRoot: string, app?: string): string {
     return path.join(base, "apps", app, "state");
   }
   return path.join(base, "state");
+}
+
+/**
+ * Create `dir` (mkdir -p). When it sits inside a `.vibe-sec/` folder, make that
+ * folder ignore itself: write `.vibe-sec/.gitignore` holding `*` unless one is
+ * already there. State holds findings (file paths, masked secret previews), so
+ * a blanket `git add .` in the user's repo must not commit it. An existing
+ * `.gitignore` is never rewritten, so a project that chooses to track part of
+ * its state keeps that choice. Failing to write the ignore file never fails
+ * the state write.
+ */
+export function ensureStateDir(dir: string): void {
+  fs.mkdirSync(dir, { recursive: true });
+  let cur = path.resolve(dir);
+  for (;;) {
+    if (path.basename(cur) === ".vibe-sec") {
+      try {
+        fs.writeFileSync(path.join(cur, ".gitignore"), "*\n", { encoding: "utf8", flag: "wx" });
+      } catch {
+        // Already there (EEXIST), or not writable: leave it.
+      }
+      return;
+    }
+    const parent = path.dirname(cur);
+    if (parent === cur) return;
+    cur = parent;
+  }
 }
 
 /** Per-project pending fixes dir: <project>/.vibe-sec/pending/fixes/ */

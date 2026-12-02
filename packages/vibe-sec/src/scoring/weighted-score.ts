@@ -231,6 +231,35 @@ export function mandatoryConcerns(tier: Tier): Concern[] {
 }
 
 /**
+ * Concerns where one Critical finding fails the gate at EVERY tier, whatever
+ * the weighted score. The SKILLs promise "97% clean but one committed key
+ * still fails"; the amplifier cannot keep that promise alone (one concern is
+ * floored at 0.5 inside an average over 9 to 11), so it is a hard rule here.
+ */
+export const CRITICAL_FAILS_EVERY_TIER: readonly Concern[] = ["secret-detection"];
+
+/**
+ * Prototype has no mandatory concerns, but a Critical in concerns 1, 2 or 7
+ * (dependency-cve, secret-detection, rate-limiting) fails it regardless. For
+ * rate-limiting that is the unauthenticated-LLM-endpoint ("LLM-burn") finding,
+ * the only one the mappers make Critical at Prototype. Rate-limiting is `skip`
+ * in the Prototype scope grid, so this rule must be evaluated BEFORE
+ * out-of-scope concerns are dropped (see foldConcernResults in gate/run-gate).
+ */
+export const CRITICAL_FAILS_AT_PROTOTYPE: readonly Concern[] = [
+  "dependency-cve",
+  "secret-detection",
+  "rate-limiting",
+];
+
+/** The concerns whose Critical findings fail the gate at `tier` regardless of score or scope. */
+export function criticalOverrideConcerns(tier: Tier): Concern[] {
+  return tier === "prototype"
+    ? [...new Set([...CRITICAL_FAILS_EVERY_TIER, ...CRITICAL_FAILS_AT_PROTOTYPE])]
+    : [...CRITICAL_FAILS_EVERY_TIER];
+}
+
+/**
  * Compute the weighted score for a tier from per-concern results.
  * skip concerns are dropped from both numerator and denominator.
  */
@@ -314,22 +343,19 @@ export function evaluateGate(
     }
   }
 
-  // The unauthenticated-LLM-burn override and the prototype Critical-in-1/2/7
-  // rule are encoded by the caller marking the relevant findings Critical in
-  // a mandatory concern; at Prototype, concerns 1/2/7 fail-on-Critical even
-  // though the tier has no "mandatory" cells — handle that explicitly.
-  if (tier === "prototype") {
-    const protoFailConcerns: Concern[] = [
-      "dependency-cve",
-      "secret-detection",
-      "rate-limiting",
-    ];
-    for (const r of results) {
-      if (!protoFailConcerns.includes(r.concern)) continue;
-      if (maxSeverity(r.severities) === "critical" && !blockingConcerns.includes(r.concern)) {
-        blockingConcerns.push(r.concern);
-        reasons.push(`critical finding in "${r.concern}" fails even at Prototype`);
-      }
+  // Critical-fails-regardless rules (see criticalOverrideConcerns). These hold
+  // whatever the score says and whatever the tier scopes: the caller's fold
+  // keeps an out-of-scope concern in `results` when it carries a Critical one
+  // of these rules needs, and weightedScore() still leaves it out of the
+  // denominator, so the score itself is untouched.
+  for (const r of results) {
+    if (maxSeverity(r.severities) !== "critical" || blockingConcerns.includes(r.concern)) continue;
+    if (CRITICAL_FAILS_EVERY_TIER.includes(r.concern)) {
+      blockingConcerns.push(r.concern);
+      reasons.push(`critical finding in "${r.concern}" fails the gate at every tier`);
+    } else if (tier === "prototype" && CRITICAL_FAILS_AT_PROTOTYPE.includes(r.concern)) {
+      blockingConcerns.push(r.concern);
+      reasons.push(`critical finding in "${r.concern}" fails even at Prototype`);
     }
   }
 

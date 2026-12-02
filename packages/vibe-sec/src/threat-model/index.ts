@@ -17,7 +17,7 @@ import path from "node:path";
 import { type Tier } from "../types.js";
 import { readFindingsDeduped } from "../state/findings.js";
 import { readVibeTestHandshake } from "../composition/vibe-test.js";
-import { projectDocsDir, threatModelStatePath } from "../state/paths.js";
+import { projectDocsDir, threatModelStatePath, ensureStateDir } from "../state/paths.js";
 import { scanAuthModel } from "../detectors/auth-model/index.js";
 import { scanCryptoPii } from "../detectors/crypto-pii/index.js";
 import { readDeclaredDeps } from "../detectors/supply-chain/lockfile.js";
@@ -130,7 +130,7 @@ export function runThreatModel(
     // JSON sidecar (only when not a Prototype stub).
     if (sidecar) {
       const jsonPath = threatModelStatePath(projectRoot, opts.app);
-      fs.mkdirSync(path.dirname(jsonPath), { recursive: true });
+      ensureStateDir(path.dirname(jsonPath));
       fs.writeFileSync(jsonPath, JSON.stringify(sidecar, null, 2) + "\n", "utf8");
       writtenPaths.push(jsonPath);
     }

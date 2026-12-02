@@ -11,9 +11,14 @@ import {
   makeFinding,
   dedupeByLocation,
   normalizePath,
+  inspectFindingsFile,
   type Finding,
 } from "./findings.js";
 import { findingsPath } from "./paths.js";
+import { writeAuditState, type AuditState } from "./audit-state.js";
+import { writeHistoryScanCache } from "./history-scan.js";
+import { stageFix } from "../fix/stage.js";
+import { recordSuppression } from "../fix/suppression.js";
 
 let tmp: string;
 
@@ -171,5 +176,107 @@ describe("dedupeByLocation — multi-root duplicate collapse (regression)", () =
     // "a/foo.js" ends with "foo.js" but boundary check uses ofoo.js vs foo.js:
     // "ofoo.js" does not end on a "/" boundary relative to "a/foo.js" tail.
     expect(dedupeByLocation([a, b])).toHaveLength(2);
+  });
+});
+
+// Review PS-3: the gate treats a missing findings.jsonl as "no audit ran", so
+// an audit that found nothing has to leave the file behind, and the gate needs
+// a read that reports damage instead of skipping it.
+describe("findings.jsonl as the record that an audit ran (review PS-3)", () => {
+  it("appendFindings with nothing to append still creates an empty file", () => {
+    expect(fs.existsSync(findingsPath(tmp))).toBe(false);
+    appendFindings(tmp, []);
+    expect(fs.readFileSync(findingsPath(tmp), "utf8")).toBe("");
+    expect(readFindings(tmp)).toEqual([]);
+  });
+
+  it("appendFindings with nothing to append leaves existing findings alone", () => {
+    appendFinding(tmp, fixtureFinding("sec-001"));
+    const before = fs.readFileSync(findingsPath(tmp), "utf8");
+    appendFindings(tmp, []);
+    expect(fs.readFileSync(findingsPath(tmp), "utf8")).toBe(before);
+  });
+
+  it("inspectFindingsFile reports a missing file, and a clean one", () => {
+    expect(inspectFindingsFile(tmp)).toEqual({ exists: false, problems: [] });
+    appendFindings(tmp, [fixtureFinding("sec-001"), fixtureFinding("sec-002")]);
+    expect(inspectFindingsFile(tmp)).toEqual({ exists: true, problems: [] });
+  });
+
+  it("inspectFindingsFile names each line the gate cannot read", () => {
+    appendFinding(tmp, fixtureFinding("sec-001"));
+    const bad = [
+      "{ truncated",
+      "42",
+      JSON.stringify({ ...fixtureFinding("sec-x"), id: "" }),
+      JSON.stringify({ ...fixtureFinding("sec-y"), primary_concern: "vibes" }),
+      JSON.stringify({ ...fixtureFinding("sec-z"), severity_tier_adjusted: "spicy" }),
+    ];
+    fs.appendFileSync(findingsPath(tmp), "\n" + bad.join("\n") + "\n");
+    const { problems } = inspectFindingsFile(tmp);
+    expect(problems.map((p) => p.line)).toEqual([3, 4, 5, 6, 7]);
+    expect(problems.map((p) => p.problem)).toEqual([
+      "is not valid JSON",
+      "is not a finding object",
+      "has no id",
+      "has no known primary_concern",
+      "has no known severity_tier_adjusted",
+    ]);
+  });
+});
+
+// Regression (review PS-5): `.vibe-sec/` was created untracked and not ignored
+// in the user's repo, so a blanket `git add .` committed the state, findings
+// included. Every writer that creates the folder now drops a `.gitignore`
+// holding `*` inside it, once, and never touches one that is already there.
+describe(".vibe-sec/ ignores itself (review PS-5)", () => {
+  const ignoreFile = (): string => path.join(tmp, ".vibe-sec", ".gitignore");
+  const auditState: AuditState = {
+    schema_version: 1,
+    scanned_at: "2026-12-01T00:00:00.000Z",
+    tier: "public-facing",
+    tier_confidence: 0.9,
+    score: 1,
+    gate_pass: true,
+    counts: { critical: 0, high: 0, medium: 0, low: 0 },
+    findings_total: 0,
+    tools_used: ["in-house"],
+  };
+
+  it("appendFindings writes .vibe-sec/.gitignore", () => {
+    appendFinding(tmp, fixtureFinding("sec-001"));
+    expect(fs.readFileSync(ignoreFile(), "utf8")).toBe("*\n");
+  });
+
+  it("writeAuditState writes it", () => {
+    writeAuditState(tmp, auditState);
+    expect(fs.readFileSync(ignoreFile(), "utf8")).toBe("*\n");
+  });
+
+  it("a per-app state write puts it at the top of .vibe-sec/, not in the app folder", () => {
+    writeAuditState(tmp, auditState, "web");
+    expect(fs.readFileSync(ignoreFile(), "utf8")).toBe("*\n");
+    expect(fs.existsSync(path.join(tmp, ".vibe-sec", "apps", "web", ".gitignore"))).toBe(false);
+  });
+
+  it("the history cache, a staged fix and a suppression each write it", () => {
+    writeHistoryScanCache(tmp, { schema_version: 1, last_scanned_commit: null, scanned_at: null, full_scan_done: false });
+    expect(fs.existsSync(ignoreFile())).toBe(true);
+    fs.rmSync(path.join(tmp, ".vibe-sec"), { recursive: true, force: true });
+
+    stageFix(tmp, fixtureFinding("sec-002"), "--- a/x\n+++ b/x\n");
+    expect(fs.existsSync(ignoreFile())).toBe(true);
+    fs.rmSync(path.join(tmp, ".vibe-sec"), { recursive: true, force: true });
+
+    recordSuppression(tmp, { finding_type: "floating-version-pin", reason: "sandbox" });
+    expect(fs.existsSync(ignoreFile())).toBe(true);
+  });
+
+  it("leaves an existing .vibe-sec/.gitignore alone", () => {
+    fs.mkdirSync(path.join(tmp, ".vibe-sec"), { recursive: true });
+    fs.writeFileSync(ignoreFile(), "pending/\n", "utf8");
+    appendFinding(tmp, fixtureFinding("sec-003"));
+    writeAuditState(tmp, auditState);
+    expect(fs.readFileSync(ignoreFile(), "utf8")).toBe("pending/\n");
   });
 });

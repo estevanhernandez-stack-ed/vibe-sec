@@ -22,7 +22,9 @@ This is the orchestration pattern's first concrete instance:
 1. **Detect the tool of record.** Probe for `gitleaks`, then `trufflehog`, on PATH.
 2. **Defer when present.** Shell out, parse the JSON report into the neutral
    finding shape, credit the tool. gitleaks beats the in-house regex — re-frame
-   it, don't compete.
+   it, don't compete. gitleaks reads git history only, so the working tree is
+   still scanned in-house beside it (a secret both see is reported once), and
+   gitleaks is skipped in a folder that is not a git repository.
 3. **Fall back to the in-house full stack when absent.** Three layers, deduped
    by file:line:column (higher-precision layer wins):
    - **Layer A — regex.** ~40 provider patterns (AWS, GitHub all variants,
@@ -60,19 +62,37 @@ complement — don't silently skip.
 
 ## Running it
 
-The detection is built TypeScript. Headless entry for a deterministic scan:
+The detection is TypeScript, and it runs only from a built copy.
+`${CLAUDE_PLUGIN_ROOT}/dist/cli.js` is absent in a marketplace install (`dist/`
+is not in git), so check that the file exists before anything else.
+
+**If it exists** (a built engine, which a marketplace install does not
+include), this is the headless entry, and the scan is deterministic:
 
 ```
 node ${CLAUDE_PLUGIN_ROOT}/dist/cli.js --root <project> --no-color
 ```
 
 Exit codes (CI-safe): `0` clean / `1` findings at-or-above `--min-severity`
-(default high) / `2` scanner error.
+(default high) / `2` scanner error. The CLI has no `--history` or `--verify`
+flag: history scanning is the engine's `scanSecrets(root, { history: true })`,
+or gitleaks when it is installed.
+
+**If it does not exist**, do not try to run it. You perform the scan by reading
+the repo: walk the files (skip `node_modules`, build output and binaries),
+match them against the pattern families above, and read history with
+`git log -p` when the user asks for it. If gitleaks or trufflehog is on PATH,
+run it yourself and credit it. Mask every value before it reaches the terminal
+or a file, whatever produced it. Open the output with "Agent read, not the
+built engine": it is not deterministic, it has no exit code to gate CI on, and
+it can miss what a scanner would catch.
 
 ## Output (three channels)
 
 - **Terminal banner** — severity counts + top findings, masked, tool credited.
-- **JSON report** — `.vibe-sec/state/audit.json`.
+- **JSON report** — `.vibe-sec/state/audit.json`. When that file already holds
+  an audit state (it has a `tier`), the scan never overwrites it: the report
+  goes to `scan.json` beside it.
 - **findings.jsonl** — the append-only cross-plugin handoff sidecar.
 
 ## Special cases
