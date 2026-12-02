@@ -20,6 +20,7 @@ import {
 } from "./detectors/secrets/index.js";
 import type { SecretFinding } from "./detectors/secrets/scan-tree.js";
 import type { Severity } from "./types.js";
+import { ensureStateDir } from "./state/paths.js";
 
 export const VERSION = "0.2.0";
 
@@ -232,7 +233,7 @@ export function runCli(
     );
   }
   try {
-    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    ensureStateDir(path.dirname(outPath));
     fs.writeFileSync(outPath, JSON.stringify(report, null, 2));
   } catch (ex) {
     io.stderr(`warning: couldn't write report: ${(ex as Error).message}\n`);

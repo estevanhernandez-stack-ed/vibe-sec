@@ -98,6 +98,21 @@ function gitleaksSeverity(ruleId: string | undefined): Severity {
   return "high";
 }
 
+/**
+ * gitleaks' `Match` is the matching source text with the secret in it. Mask the
+ * secret inside it the way the in-house scanner masks its preview (scan-tree's
+ * previewAt): every occurrence replaced by its mask, then trimmed and cut to
+ * 160 chars. Masking comes BEFORE the cut so a secret straddling it is never
+ * left half-shown. When the secret cannot be located inside the match (no
+ * `Secret` field, or it is not a substring), the whole match is masked: a
+ * preview with less context beats one that may carry the raw value.
+ */
+function maskedPreview(match: string, secret: string | undefined): string {
+  if (!match) return "";
+  if (!secret || !match.includes(secret)) return maskMatch(match);
+  return match.split(secret).join(maskMatch(secret)).trim().slice(0, 160);
+}
+
 export function parseGitleaksJson(json: string): SecretFinding[] {
   let arr: GitleaksFinding[];
   try {
@@ -115,7 +130,7 @@ export function parseGitleaksJson(json: string): SecretFinding[] {
       line: g.StartLine ?? 0,
       column: g.StartColumn ?? 0,
       match: raw ? maskMatch(raw) : "(masked)",
-      preview: (g.Match ?? "").slice(0, 160),
+      preview: maskedPreview(g.Match ?? "", g.Secret),
       remediation: g.Description ?? "Rotate this secret and remove it from source.",
     };
   });

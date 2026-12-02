@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { type Concern, type Severity, type Tier } from "../types.js";
-import { auditStatePath } from "./paths.js";
+import { auditStatePath, ensureStateDir } from "./paths.js";
 
 export interface AuditState {
   schema_version: 1;
@@ -39,7 +39,7 @@ export function writeAuditState(
   app?: string,
 ): void {
   const file = auditStatePath(projectRoot, app);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
+  ensureStateDir(path.dirname(file));
   fs.writeFileSync(file, JSON.stringify(state, null, 2) + "\n", "utf8");
 }
 

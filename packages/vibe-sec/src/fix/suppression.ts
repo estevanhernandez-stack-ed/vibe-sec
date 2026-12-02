@@ -11,7 +11,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { projectStateDir } from "../state/paths.js";
+import { projectStateDir, ensureStateDir } from "../state/paths.js";
 
 /** Repetition count at which we offer to promote a suppression to global. */
 export const GLOBAL_PROMPT_THRESHOLD = 5;
@@ -56,7 +56,7 @@ function readStore(projectRoot: string, app?: string): SuppressionStore {
 
 function writeStore(projectRoot: string, store: SuppressionStore, app?: string): void {
   const file = suppressionStorePath(projectRoot, app);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
+  ensureStateDir(path.dirname(file));
   fs.writeFileSync(file, JSON.stringify(store, null, 2) + "\n", "utf8");
 }
 

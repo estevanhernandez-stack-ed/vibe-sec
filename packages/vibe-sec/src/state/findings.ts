@@ -14,7 +14,7 @@ import {
   type Tier,
   ALL_CONCERNS,
 } from "../types.js";
-import { findingsPath } from "./paths.js";
+import { findingsPath, ensureStateDir } from "./paths.js";
 
 /** The locked findings.jsonl record (spec §6). */
 export interface Finding {
@@ -148,7 +148,7 @@ export function appendFindings(
   app?: string,
 ): void {
   const file = findingsPath(projectRoot, app);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
+  ensureStateDir(path.dirname(file));
   // An empty batch still leaves the file behind (appending nothing creates it
   // when absent): findings.jsonl existing is the record that an audit ran. The
   // gate reads its absence as "nothing ran", never as "clean".

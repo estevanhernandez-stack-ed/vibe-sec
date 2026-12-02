@@ -15,6 +15,10 @@ import {
   type Finding,
 } from "./findings.js";
 import { findingsPath } from "./paths.js";
+import { writeAuditState, type AuditState } from "./audit-state.js";
+import { writeHistoryScanCache } from "./history-scan.js";
+import { stageFix } from "../fix/stage.js";
+import { recordSuppression } from "../fix/suppression.js";
 
 let tmp: string;
 
@@ -218,5 +222,61 @@ describe("findings.jsonl as the record that an audit ran (review PS-3)", () => {
       "has no known primary_concern",
       "has no known severity_tier_adjusted",
     ]);
+  });
+});
+
+// Regression (review PS-5): `.vibe-sec/` was created untracked and not ignored
+// in the user's repo, so a blanket `git add .` committed the state, findings
+// included. Every writer that creates the folder now drops a `.gitignore`
+// holding `*` inside it, once, and never touches one that is already there.
+describe(".vibe-sec/ ignores itself (review PS-5)", () => {
+  const ignoreFile = (): string => path.join(tmp, ".vibe-sec", ".gitignore");
+  const auditState: AuditState = {
+    schema_version: 1,
+    scanned_at: "2026-12-01T00:00:00.000Z",
+    tier: "public-facing",
+    tier_confidence: 0.9,
+    score: 1,
+    gate_pass: true,
+    counts: { critical: 0, high: 0, medium: 0, low: 0 },
+    findings_total: 0,
+    tools_used: ["in-house"],
+  };
+
+  it("appendFindings writes .vibe-sec/.gitignore", () => {
+    appendFinding(tmp, fixtureFinding("sec-001"));
+    expect(fs.readFileSync(ignoreFile(), "utf8")).toBe("*\n");
+  });
+
+  it("writeAuditState writes it", () => {
+    writeAuditState(tmp, auditState);
+    expect(fs.readFileSync(ignoreFile(), "utf8")).toBe("*\n");
+  });
+
+  it("a per-app state write puts it at the top of .vibe-sec/, not in the app folder", () => {
+    writeAuditState(tmp, auditState, "web");
+    expect(fs.readFileSync(ignoreFile(), "utf8")).toBe("*\n");
+    expect(fs.existsSync(path.join(tmp, ".vibe-sec", "apps", "web", ".gitignore"))).toBe(false);
+  });
+
+  it("the history cache, a staged fix and a suppression each write it", () => {
+    writeHistoryScanCache(tmp, { schema_version: 1, last_scanned_commit: null, scanned_at: null, full_scan_done: false });
+    expect(fs.existsSync(ignoreFile())).toBe(true);
+    fs.rmSync(path.join(tmp, ".vibe-sec"), { recursive: true, force: true });
+
+    stageFix(tmp, fixtureFinding("sec-002"), "--- a/x\n+++ b/x\n");
+    expect(fs.existsSync(ignoreFile())).toBe(true);
+    fs.rmSync(path.join(tmp, ".vibe-sec"), { recursive: true, force: true });
+
+    recordSuppression(tmp, { finding_type: "floating-version-pin", reason: "sandbox" });
+    expect(fs.existsSync(ignoreFile())).toBe(true);
+  });
+
+  it("leaves an existing .vibe-sec/.gitignore alone", () => {
+    fs.mkdirSync(path.join(tmp, ".vibe-sec"), { recursive: true });
+    fs.writeFileSync(ignoreFile(), "pending/\n", "utf8");
+    appendFinding(tmp, fixtureFinding("sec-003"));
+    writeAuditState(tmp, auditState);
+    expect(fs.readFileSync(ignoreFile(), "utf8")).toBe("pending/\n");
   });
 });
