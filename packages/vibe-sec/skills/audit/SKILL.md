@@ -15,7 +15,11 @@ Read `${CLAUDE_PLUGIN_ROOT}/skills/guide/SKILL.md` first for the shared
 positioning, the tier→ASVS table, the amplifier rule, and the safety line.
 
 `/vibe-sec:audit` is the full orchestrator — agent-heavy orchestration over the
-deterministic TypeScript detectors. Lead with the verdict, then the bands.
+TypeScript detectors. The detectors are deterministic only when run from a
+built engine, which a marketplace install does not include; there the audit is
+your own read of the repo against the rules below, and the output says so (see
+"The engine is not in a marketplace install" in the guide). Lead with the
+verdict, then the bands.
 
 ## The flow
 
@@ -125,10 +129,21 @@ report a Prototype app as failing on Customer-facing concerns it never opted int
 
 ## Running it
 
-The detection + report assembly is built TypeScript (`src/report/`, `src/fix/`,
-`src/detectors/`). Orchestrate over those entry points — `buildBandedReport`,
-`renderMarkdownReport`, `renderBanner`, `appendFindings`, `writeAuditState`. Do
-not hand-fabricate findings; run the detectors and map their real output.
+The detection + report assembly is TypeScript (`src/report/`, `src/fix/`,
+`src/detectors/`), with these entry points: `buildBandedReport`,
+`renderMarkdownReport`, `renderBanner`, `appendFindings`, `writeAuditState`.
+There is no single function that runs an audit; with a built engine you
+orchestrate over those entry points, run the detectors and map their real
+output.
+
+A marketplace install has no built engine, so none of those functions can be
+called there. Then the audit is your read: work through each in-scope concern
+against its rules, write every finding in the `Finding` shape with the file and
+line you saw it at, and write `findings.jsonl` and `audit.json` by hand. Open
+the report and the banner with "Agent read, not the built engine." Never invent
+a finding. A concern you could not assess (a stack the detectors do not read, a
+tool that is missing, a tree that was not inventoried) is reported as **not
+assessed**, by name; it is never reported as clean.
 
 ## Emitting docs/SECURITY.md
 

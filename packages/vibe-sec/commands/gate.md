@@ -12,5 +12,3 @@ The tier comes from the audit state, or from the user stating it for this run
 (you pass it in the gate call). The gate does not guess: with no tier from
 either, it exits 2 and asks the user to state the tier. It never defaults to
 Prototype.
-
-Full orchestration lands in Phase 3; the gate math substrate ships in Phase 1.
