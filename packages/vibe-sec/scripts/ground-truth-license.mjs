@@ -1,14 +1,19 @@
 // GAP-26 ground-truth harness — runs the license detector against real repos.
 // Read-only on the targets. Run: npm run build && node scripts/ground-truth-license.mjs
+import os from "node:os";
+import path from "node:path";
 import { scanLicenses, licenseCoverageAdvisory } from "../dist/index.js";
+
+// The target repos sit side by side in one folder: VIBE_SEC_GT_PROJECTS, or ~/Projects.
+const PROJECTS = process.env.VIBE_SEC_GT_PROJECTS ?? path.join(os.homedir(), "Projects");
 
 const TARGETS = [
   {
-    root: "C:/Users/estev/Projects/Celestia3",
+    root: path.join(PROJECTS, "Celestia3"),
     label: "Celestia3 (expected TRUE POSITIVE: swisseph-wasm GPL-3.0 in a Capacitor-distributed commercial app -> HIGH)",
   },
   {
-    root: "C:/Users/estev/Projects/Project-626Labs-1",
+    root: path.join(PROJECTS, "Project-626Labs-1"),
     label: "Project-626Labs-1 (expected TRUE NEGATIVE: node-forge (BSD-3-Clause OR GPL-2.0) must NOT flag)",
   },
 ];

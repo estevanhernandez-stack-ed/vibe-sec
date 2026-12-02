@@ -39,6 +39,7 @@ What changes for a project that passed before:
 - **docs(tiering):** `/research`'s domain-research dispatch carries `Dispatch tier: judgment`, and the guide gains the family model-tiering mapping note (vibe-plugins `docs/conventions/model-tiering-rfc.md`) plus a provenance rule: Claude Code can re-run cyber-flagged turns on a model other than the session's, so no vibe-sec artifact names the session model. From the Opus 5.5 board (2026-09-22, item 7) and the Sonnet 5.5 family plan.
 - **feat(brand):** vibe-sec mark, vibe family icon pass (on main since 2026-07-09).
 - **ci:** static plugin check on every push and pull request (frontmatter, command shadowing, version pair).
+- **chore(scripts):** the two ground-truth harness scripts find their target repos under `VIBE_SEC_GT_PROJECTS`, or `~/Projects`. They carried a personal user path.
 
 577 tests green with the standalone CLI built (495 at 0.10.1). Without the build step four standalone-CLI parity tests skip.
 

@@ -1,17 +1,22 @@
 // GAP-09 ground-truth harness — runs the data-posture detector against real repos.
 // Read-only on the targets. Run: npm run build && node scripts/ground-truth-data-posture.mjs
+import os from "node:os";
+import path from "node:path";
 import { scanDataPosture } from "../dist/index.js";
+
+// The target repos sit side by side in one folder: VIBE_SEC_GT_PROJECTS, or ~/Projects.
+const PROJECTS = process.env.VIBE_SEC_GT_PROJECTS ?? path.join(os.homedir(), "Projects");
 
 const TIER = "customer-facing-saas"; // force full checks (backup + migration lint)
 
 const TARGETS = [
   {
-    root: "C:/Users/estev/Projects/Celestia3",
+    root: path.join(PROJECTS, "Celestia3"),
     label:
       "Celestia3 (expected: Firestore persistence; lazy migration in PersistenceService read path; backup posture as found)",
   },
   {
-    root: "C:/Users/estev/Projects/Project-626Labs-1",
+    root: path.join(PROJECTS, "Project-626Labs-1"),
     label:
       "Project-626Labs-1 (expected: persistence; in-flight Firestore->Data-Connect migration via migrationService; lint verdict as found)",
   },
