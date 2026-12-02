@@ -3,8 +3,9 @@
 // `/vibe-sec:fix --auto` is allowed to do ONLY these, and nothing else routes
 // here even at ≥0.90 confidence:
 //
-//   - .gitignore additions (+ git rm --cached + the "only prevents FUTURE
-//     commits" banner — secrets already committed still need rotation)
+//   - .gitignore additions (+ git rm --cached ONLY with untrackConfirmed, + the
+//     "only prevents FUTURE commits" banner — secrets already committed still
+//     need rotation)
 //   - additive security headers (missing, never replacing existing)
 //   - CSP report-only (enforcing CSP always stages)
 //   - in-range SCA patch/minor bumps with lockfile-churn rollback (>50 lines → re-stage)
@@ -20,6 +21,12 @@
 // This module is filesystem-touching but each operation is gated + reports what
 // it did. The git operations route through an injectable runner so tests stay
 // hermetic.
+//
+// Nothing here is the user's consent. The SKILL shows each change as a diff and
+// applies it only after a yes to that change. In code that means: the two
+// decision functions PROPOSE (they never report `applied: true`, since they
+// apply nothing), and `git rm --cached`, which stages the removal of tracked
+// files, runs only when the caller passes `untrackConfirmed: true`.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -64,6 +71,14 @@ export interface AutoApplyContext {
   projectRoot: string;
   /** Injected git/npm runner — defaults to a no-op in this pure-by-default build. */
   runner?: CommandRunner;
+  /**
+   * Explicit confirmation for `git rm --cached` (default false). Set it only
+   * after the user was shown the exact tracked files that would be untracked and
+   * said yes. A wired runner alone is not consent: `*.pem` and `*.key` match
+   * files a repo tracks on purpose (certs/server.pem, test/fixtures/dev.key),
+   * and untracking them stages their deletion for everyone who pulls.
+   */
+  untrackConfirmed?: boolean;
   /** For action-sha-pin: did CI pass in the last 7 days? Gate per spec §8.3. */
   ciPassedRecently?: boolean;
   /** For sca-in-range-bump churn rollback: the lockfile diff line count. */
@@ -99,9 +114,11 @@ export function canAutoApply(finding: Finding, kind: string): boolean {
 }
 
 /**
- * Add entries to .gitignore (creating it if absent), run `git rm --cached` for
- * already-tracked matches, and ALWAYS return the future-commits banner.
- * Idempotent — entries already present are not duplicated.
+ * Add entries to .gitignore (creating it if absent) and ALWAYS return the
+ * future-commits banner. `git rm --cached` for already-tracked matches runs
+ * only when `ctx.untrackConfirmed` is true (and a runner is wired); otherwise
+ * the result says it was not run. Idempotent — entries already present are not
+ * duplicated.
  */
 export function applyGitignoreAdd(
   ctx: AutoApplyContext,
@@ -123,8 +140,10 @@ export function applyGitignoreAdd(
     fs.appendFileSync(file, block, "utf8");
   }
 
-  // git rm --cached for already-tracked matches (only when a runner is wired).
-  if (ctx.runner) {
+  // git rm --cached for already-tracked matches: only with a wired runner AND
+  // the caller's explicit confirmation. Never on the runner alone.
+  const untrack = Boolean(ctx.runner) && ctx.untrackConfirmed === true;
+  if (ctx.runner && untrack) {
     for (const entry of toAdd) {
       ctx.runner("git", ["rm", "--cached", "-r", "--ignore-unmatch", entry], ctx.projectRoot);
     }
@@ -135,17 +154,22 @@ export function applyGitignoreAdd(
     kind: "gitignore-add",
     detail:
       toAdd.length > 0
-        ? `added ${toAdd.length} entr${toAdd.length === 1 ? "y" : "ies"} to .gitignore: ${toAdd.join(", ")}`
+        ? `added ${toAdd.length} entr${toAdd.length === 1 ? "y" : "ies"} to .gitignore: ${toAdd.join(", ")}` +
+          (untrack
+            ? ""
+            : "; git rm --cached was not run (not confirmed) — files already tracked stay tracked until the user approves untracking them by name")
         : "all entries already in .gitignore — nothing to add",
     banner: GITIGNORE_BANNER,
   };
 }
 
 /**
- * Decide whether an in-range SCA bump may auto-apply or must roll back to stage.
- * The churn rollback (spec §8.3, Decision 20): a fix churning >50 lockfile lines
- * re-stages instead of auto-applying — a quiet 50-line transitive cascade is
- * exactly where an "auto" patch bump bites.
+ * Decide whether an in-range SCA bump may be PROPOSED from the auto allowlist
+ * or must roll back to stage. The churn rollback (spec §8.3, Decision 20): a
+ * fix churning >50 lockfile lines re-stages — a quiet 50-line transitive
+ * cascade is exactly where an "auto" patch bump bites.
+ *
+ * A decision, not an applier: it touches nothing, so `applied` is always false.
  */
 export function scaBumpDecision(
   ctx: AutoApplyContext,
@@ -160,16 +184,19 @@ export function scaBumpDecision(
     };
   }
   return {
-    applied: true,
+    applied: false,
     kind: "sca-in-range-bump",
     rolledBackToStage: false,
-    detail: `in-range bump with ${churn} lines of lockfile churn (≤${LOCKFILE_CHURN_LIMIT}) — auto-applied`,
+    detail: `in-range bump with ${churn} lines of lockfile churn (≤${LOCKFILE_CHURN_LIMIT}) — proposed (within the auto allowlist; nothing applied)`,
   };
 }
 
 /**
- * SHA-pin a GitHub Action — allowed only when CI passed in the last 7 days
- * (spec §8.3). Without that signal, pinning to a SHA could pin a broken ref.
+ * SHA-pin a GitHub Action — may be PROPOSED from the auto allowlist only when
+ * CI passed in the last 7 days (spec §8.3). Without that signal, pinning to a
+ * SHA could pin a broken ref, so it stages.
+ *
+ * A decision, not an applier: it touches nothing, so `applied` is always false.
  */
 export function actionShaPinDecision(ctx: AutoApplyContext): AutoApplyResult {
   if (!ctx.ciPassedRecently) {
@@ -177,12 +204,12 @@ export function actionShaPinDecision(ctx: AutoApplyContext): AutoApplyResult {
       applied: false,
       kind: "action-sha-pin",
       detail:
-        "no green CI run in the last 7 days — SHA-pin staged, not auto-applied (pinning a broken ref is worse than an unpinned tag)",
+        "no green CI run in the last 7 days — SHA-pin staged, not proposed for auto (pinning a broken ref is worse than an unpinned tag)",
     };
   }
   return {
-    applied: true,
+    applied: false,
     kind: "action-sha-pin",
-    detail: "CI green in the last 7 days — SHA-pin auto-applied",
+    detail: "CI green in the last 7 days — SHA-pin proposed (within the auto allowlist; nothing applied)",
   };
 }
