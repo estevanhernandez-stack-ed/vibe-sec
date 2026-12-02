@@ -158,5 +158,22 @@ export function runNpmAudit(
       return { vulnerabilities: [], ran: false };
     }
   }
+  // An npm ERROR is not a report. With no package-lock.json (and on pnpm, yarn
+  // and bun projects) `npm audit --json` exits 1 and prints
+  // `{"error":{"code":"ENOLOCK",...}}`: nothing was audited, so this is
+  // "did not look", never "looked and found nothing".
+  if (isNpmAuditError(out)) return { vulnerabilities: [], ran: false };
   return { vulnerabilities: parseNpmAudit(out), ran: true };
+}
+
+/** True when stdout is npm's error object and carries no audit report. */
+function isNpmAuditError(json: string): boolean {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return false;
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+  return "error" in parsed && !("vulnerabilities" in parsed);
 }
