@@ -3,11 +3,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseOsvScannerJson, cvssToSeverity } from "./osv-client.js";
-import { parseNpmAudit, routeFixFromAudit } from "./npm-audit.js";
+import { parseNpmAudit, routeFixFromAudit, runNpmAudit } from "./npm-audit.js";
 import { mergeDepFindings } from "./dedupe.js";
 import { classifyProject } from "./app-lib-classifier.js";
 import {
   scanDependencies,
+  depCoverageAdvisory,
   shouldRollbackChurn,
   countDiffLines,
   LOCKFILE_CHURN_LIMIT,
@@ -158,6 +159,70 @@ describe("scanDependencies wiring", () => {
     const result = scanDependencies(tmp, { probe: osvPresent, runner });
     expect(result.osvSource).toBe("osv-scanner");
     expect(result.findings).toHaveLength(1); // deduped
+  });
+});
+
+// ─── Regression: an npm audit ERROR is not a completed scan (review PS-6) ───
+// The exact stdout `npm audit --json` (npm 10.9.3) prints, with exit code 1,
+// in a project that has a package.json and no package-lock.json.
+const NPM_AUDIT_ENOLOCK_JSON = JSON.stringify(
+  {
+    error: {
+      code: "ENOLOCK",
+      summary: "This command requires an existing lockfile.",
+      detail:
+        "Try creating one first with: npm i --package-lock-only\nOriginal error: loadVirtual requires existing shrinkwrap file",
+    },
+  },
+  null,
+  2,
+);
+
+/** A runner that fails the way execFileSync does on a non-zero exit. */
+function exitOneRunner(stdout: string): CommandRunner {
+  return (cmd, args) => {
+    if (cmd === "npm" && args.includes("audit")) {
+      throw Object.assign(new Error("Command failed: npm audit --json"), { status: 1, stdout });
+    }
+    return "";
+  };
+}
+
+describe("npm audit error output (review PS-6)", () => {
+  it("reports ran: false when npm audit exits 1 with an ENOLOCK error object", () => {
+    const res = runNpmAudit(tmp, { runner: exitOneRunner(NPM_AUDIT_ENOLOCK_JSON) });
+    expect(res.ran).toBe(false);
+    expect(res.vulnerabilities).toEqual([]);
+  });
+
+  it("reports ran: false when a tolerant runner returns the error object without throwing", () => {
+    const runner: CommandRunner = () => NPM_AUDIT_ENOLOCK_JSON;
+    expect(runNpmAudit(tmp, { runner }).ran).toBe(false);
+  });
+
+  it("scanDependencies reports notChecked on a project with no lockfile, so the advisory fires", () => {
+    writePkg({ name: "nolock", dependencies: { lodash: "4.17.4", minimist: "0.0.8" } });
+    const res = scanDependencies(tmp, { probe: noTools, runner: exitOneRunner(NPM_AUDIT_ENOLOCK_JSON) });
+    expect(res.findings).toEqual([]);
+    expect(res.npmAuditRan).toBe(false);
+    expect(res.notChecked).toBe(true);
+    // The caller's rule: notChecked ⇒ emit the "scan not performed" advisory.
+    const advisory = res.notChecked ? depCoverageAdvisory() : null;
+    expect(advisory?.finding_type).toBe("dependency-scan-not-performed");
+  });
+
+  it("still parses real vulnerabilities when npm audit exits 1", () => {
+    const res = runNpmAudit(tmp, { runner: exitOneRunner(NPM_AUDIT_JSON) });
+    expect(res.ran).toBe(true);
+    expect(res.vulnerabilities).toHaveLength(1);
+    expect(res.vulnerabilities[0]!.package).toBe("lodash");
+  });
+
+  it("keeps a report that carries both a vulnerabilities map and an error key", () => {
+    const both = JSON.stringify({ ...JSON.parse(NPM_AUDIT_JSON), error: { code: "EWARN" } });
+    const res = runNpmAudit(tmp, { runner: exitOneRunner(both) });
+    expect(res.ran).toBe(true);
+    expect(res.vulnerabilities).toHaveLength(1);
   });
 });
 
