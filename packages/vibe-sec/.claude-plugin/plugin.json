@@ -1,6 +1,6 @@
 {
   "name": "vibe-sec",
-  "version": "0.10.1",
+  "version": "0.10.2",
   "description": "Vibe Sec — a tier-aware security audit for vibe-coded apps, driven by the agent from the plugin's SKILLs: twelve concerns, severity calibrated to the project's tier, a four-band report, a pass/fail gate, fix routing, and threat-model synthesis. A marketplace install carries the rules and the TypeScript source but no built engine, so the agent performs the scan by reading the repo and says so. Code detectors read JS/TS only. Nine commands: vibe-sec, scan, audit, deps, fix, gate, posture, threat-model, research.",
   "author": {
     "name": "626Labs LLC",
