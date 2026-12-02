@@ -52,7 +52,9 @@ reference, not aspirational.
 ## Severity amplifier (the hard rule)
 
 Any Critical finding caps that concern's pass fraction at 0.5; any High caps at
-0.8. This forces "97% clean but one committed AWS key still fails."
+0.8. The cap lowers the score but cannot fail the gate on one concern alone, so
+the gate adds a hard rule: a Critical in secret-detection fails at every tier.
+"97% clean but one committed AWS key" still fails.
 
 ## Tone
 

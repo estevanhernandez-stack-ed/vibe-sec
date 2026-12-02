@@ -29,6 +29,7 @@ import {
   type GateResult,
   evaluateGate,
   isInScope,
+  criticalOverrideConcerns,
 } from "../scoring/weighted-score.js";
 
 /**
@@ -56,12 +57,21 @@ export function foldConcernResults(
     byConcern.set(f.primary_concern, arr);
   }
 
+  const overrides = new Set(criticalOverrideConcerns(tier));
   const out: ConcernResult[] = [];
   for (const concern of ALL_CONCERNS) {
-    if (!isInScope(concern, tier)) continue; // skip concerns never reach the gate
-    if (na.has(concern)) continue; // not-applicable: out of the denominator
     const fs_ = byConcern.get(concern) ?? [];
     const severities: Severity[] = fs_.map((f) => f.severity_tier_adjusted);
+    // A Critical in a critical-fails-regardless concern is evaluated BEFORE the
+    // scope and applicability drops: the unauthenticated LLM endpoint at
+    // Prototype sits in rate-limiting, which the Prototype grid skips, and a
+    // critical secret is never waived. weightedScore() ignores out-of-scope
+    // concerns on its own, so keeping one here does not move the score.
+    const overrideNeedsIt = overrides.has(concern) && severities.includes("critical");
+    if (!overrideNeedsIt) {
+      if (!isInScope(concern, tier)) continue; // skip concerns never reach the gate
+      if (na.has(concern)) continue; // not-applicable: out of the denominator
+    }
     // Density proxy: clean → 1.0; each finding shaves toward a 0.5 floor so the
     // weighted score still moves on Medium/Low-only concerns. The amplifier does
     // the hard capping for High/Critical.
@@ -70,6 +80,9 @@ export function foldConcernResults(
   }
   return out;
 }
+
+/** How many critical-fails-regardless findings a verdict names per concern before counting the rest. */
+const NAMED_PER_CONCERN = 3;
 
 export interface GateRunResult extends GateResult {
   tier: Tier;
@@ -120,6 +133,23 @@ export function runGate(
   const notApplicable = opts.notApplicable ?? audit?.not_applicable_concerns ?? [];
   const results = foldConcernResults(findings, tier, notApplicable);
   const gate = evaluateGate(tier, results);
+
+  // Name the findings behind a critical-fails-regardless verdict, so the reason
+  // says which key or endpoint failed the gate and where it is. The first
+  // NAMED_PER_CONCERN are named; the rest are counted.
+  for (const concern of criticalOverrideConcerns(tier)) {
+    if (!gate.blockingConcerns.includes(concern)) continue;
+    const critical = findings.filter(
+      (f) => !f.suppressed && f.primary_concern === concern && f.severity_tier_adjusted === "critical",
+    );
+    for (const f of critical.slice(0, NAMED_PER_CONCERN)) {
+      const loc = f.file ? ` (${f.file}${f.line ? `:${f.line}` : ""})` : "";
+      gate.reasons.push(`critical in "${concern}": ${f.title}${loc}`);
+    }
+    if (critical.length > NAMED_PER_CONCERN) {
+      gate.reasons.push(`and ${critical.length - NAMED_PER_CONCERN} more critical in "${concern}"`);
+    }
+  }
 
   const annotations = opts.githubActions ? buildAnnotations(gate, findings, tier) : [];
 

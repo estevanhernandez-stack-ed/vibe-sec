@@ -7,6 +7,7 @@ import { appendFindings, makeFinding, type Finding } from "../state/findings.js"
 import { writeAuditState, type AuditState } from "../state/audit-state.js";
 import { evaluateGate } from "../scoring/weighted-score.js";
 import type { Concern, Severity, Tier } from "../types.js";
+import { secretToFinding, llmEndpointToFinding, resetFindingIds } from "../detectors/to-findings.js";
 
 let tmp: string;
 beforeEach(() => {
@@ -141,5 +142,101 @@ describe("3.5 buildAnnotations — direct", () => {
     const out = buildAnnotations(gate, [], "public-facing");
     expect(out).toHaveLength(1);
     expect(out[0]).toContain("PASS");
+  });
+});
+
+// Regression (review PS-2), through runGate on real state. Mirrors
+// out/lane-P-sec/gate-math.mjs cases 1 and 3.
+describe("gate — a critical secret fails every tier; the Prototype 1/2/7 rule sees out-of-scope concerns (review PS-2)", () => {
+  const ALL_TIERS: Tier[] = ["prototype", "internal", "public-facing", "customer-facing-saas", "regulated"];
+
+  function criticalSecret(tier: Tier): Finding {
+    resetFindingIds();
+    return secretToFinding(
+      {
+        pattern: "AWS_ACCESS_KEY_ID",
+        severity: "critical",
+        file: "src/config.ts",
+        line: 1,
+        column: 1,
+        match: "AKIAAB…4567",
+        preview: "",
+        remediation: "rotate",
+      },
+      tier,
+    );
+  }
+
+  it.each(ALL_TIERS)("one committed critical key and nothing else: exit 1 at %s", (tier) => {
+    seedAudit(tier);
+    appendFindings(tmp, [criticalSecret(tier)]);
+    const res = runGate(tmp);
+    expect(res.exit).toBe(1);
+    expect(res.pass).toBe(false);
+    expect(res.blockingConcerns).toContain("secret-detection");
+  });
+
+  it("names the finding in a reason line", () => {
+    seedAudit("internal");
+    appendFindings(tmp, [criticalSecret("internal")]);
+    const res = runGate(tmp);
+    expect(res.reasons.some((r) => r.includes("Possible secret: AWS_ACCESS_KEY_ID") && r.includes("src/config.ts:1"))).toBe(true);
+  });
+
+  it("names the first three findings and counts the rest", () => {
+    seedAudit("internal");
+    appendFindings(tmp, [1, 2, 3, 4, 5].map(() => mk("secret-detection", "critical", "internal")));
+    const res = runGate(tmp);
+    expect(res.reasons.filter((r) => r.startsWith('critical in "secret-detection":'))).toHaveLength(3);
+    expect(res.reasons).toContain('and 2 more critical in "secret-detection"');
+  });
+
+  it("annotates the key on its source line in GitHub Actions", () => {
+    seedAudit("customer-facing-saas");
+    appendFindings(tmp, [criticalSecret("customer-facing-saas")]);
+    const res = runGate(tmp, { githubActions: true });
+    expect(res.annotations.some((a) => a.startsWith("::error file=src/config.ts,line=1::[critical]"))).toBe(true);
+  });
+
+  it("a suppressed critical secret does not block", () => {
+    seedAudit("internal");
+    appendFindings(tmp, [{ ...criticalSecret("internal"), suppressed: true, suppressed_reason: "test fixture" }]);
+    expect(runGate(tmp).exit).toBe(0);
+  });
+
+  it("a not-applicable override cannot waive a critical secret", () => {
+    seedAudit("internal");
+    appendFindings(tmp, [criticalSecret("internal")]);
+    expect(runGate(tmp, { notApplicable: ["secret-detection"] }).exit).toBe(1);
+  });
+
+  it("an unauthenticated LLM endpoint (critical, rate-limiting) fails at Prototype", () => {
+    seedAudit("prototype");
+    resetFindingIds();
+    const f = llmEndpointToFinding(
+      { finding_type: "llm-endpoint-unauthenticated", sdk: "openai", file: "app/api/chat/route.ts", line: 3, detail: "no auth" },
+      "prototype",
+    );
+    expect(f.primary_concern).toBe("rate-limiting");
+    expect(f.severity_tier_adjusted).toBe("critical");
+    appendFindings(tmp, [f]);
+    const res = runGate(tmp);
+    expect(res.exit).toBe(1);
+    expect(res.blockingConcerns).toContain("rate-limiting");
+    expect(res.reasons.some((r) => r.includes("app/api/chat/route.ts:3"))).toBe(true);
+    expect(res.score).toBe(1); // rate-limiting stays out of the Prototype denominator
+  });
+
+  it("a Critical in an out-of-scope concern that is not 1/2/7 still does not fail Prototype", () => {
+    seedAudit("prototype");
+    appendFindings(tmp, [mk("owasp-survey", "critical", "prototype")]);
+    expect(runGate(tmp).exit).toBe(0);
+  });
+
+  it("the fold keeps an out-of-scope concern only when the override needs it", () => {
+    const withCritical = foldConcernResults([mk("rate-limiting", "critical", "prototype")], "prototype");
+    expect(withCritical.find((r) => r.concern === "rate-limiting")?.severities).toEqual(["critical"]);
+    const withLow = foldConcernResults([mk("rate-limiting", "low", "prototype")], "prototype");
+    expect(withLow.some((r) => r.concern === "rate-limiting")).toBe(false);
   });
 });
