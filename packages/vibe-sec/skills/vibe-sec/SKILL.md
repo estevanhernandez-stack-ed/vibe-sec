@@ -61,10 +61,9 @@ agree on classification unless a security-specific signal promotes it.
 - `/vibe-sec:threat-model` — STRIDE/DREAD synthesis
 - `/vibe-sec:research` — refresh a concern's domain research
 
-## v0.2 Phase 1 note
+## What runs where
 
-This release ships the foundation: the tier/scoring substrate, the
-findings.jsonl handoff spine, the Vibe Test composition handshake, and
-`/vibe-sec:scan` with the gitleaks/trufflehog deferral contract. The remaining
-concerns and orchestration commands land in subsequent phases — if a command
-isn't fully wired yet, say so plainly rather than pretending it ran.
+A marketplace install has the SKILLs and the TypeScript source, and no built
+engine (see "The engine is not in a marketplace install" in the guide). Every
+command there is your read of the repo against the SKILL's rules. Say so
+plainly rather than pretending the engine ran.

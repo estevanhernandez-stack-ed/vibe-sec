@@ -6,18 +6,24 @@ description: >
   insecure", "CI security check". Reads the cached audit findings, computes the
   weighted score, applies the tier threshold and the spec §2.4 mandatory-concern
   hard rules, and exits 0 (pass) / 1 (fail) / 2 (error). Emits GitHub Actions
-  annotations when GITHUB_ACTIONS=true. Deterministic and headless.
+  annotations when GITHUB_ACTIONS=true. Deterministic and headless only when run
+  from a built engine, which a marketplace install does not include; there the
+  agent applies the same rules by hand and says so.
 ---
 
 # Vibe Sec — gate
 
 Read `${CLAUDE_PLUGIN_ROOT}/skills/guide/SKILL.md` first.
 
-`/vibe-sec:gate` is the CI-safe gate. Deterministic, headless, no agent
-reasoning in the decision path — it reads cached state and returns an exit code.
-It does **not** re-scan; it consumes what `/vibe-sec:audit` already wrote, so CI
-runs are fast and reproducible. Run `:audit` first. A pinned tier sets the bar;
-it does not stand in for the audit.
+`/vibe-sec:gate` is the gate: it reads cached state and returns an exit code.
+It does **not** re-scan; it consumes what `/vibe-sec:audit` already wrote. Run
+`:audit` first. A pinned tier sets the bar; it does not stand in for the audit.
+
+Run from a built engine, the decision is deterministic and headless, with no
+agent reasoning in the path, but that requires a built engine and a marketplace
+install does not include one (see the guide). There, you are the gate: apply
+the checks, the table and the two hard rules below by hand, state the exit
+code, and open with "Agent read, not the built engine."
 
 ## Where the tier comes from
 
@@ -98,12 +104,18 @@ When `GITHUB_ACTIONS=true`, emit workflow-command annotations:
 
 ## Running it
 
-The gate is built TypeScript: `runGate(projectRoot, { tier?, githubActions? })`
-in `src/gate/run-gate.ts`. It returns `{ exit, pass, score, threshold,
+The gate is TypeScript: `runGate(projectRoot, { tier?, githubActions? })` in
+`src/gate/run-gate.ts`. It returns `{ exit, pass, score, threshold,
 blockingConcerns, reasons, tier, annotations }`. On exit `2`, `tier` is the tier
-that was in force, or `null` when there was none. The CLI surface drives it
-headless — print the annotations, exit with the code. No fabricated findings,
-no agent in the loop; the gate must be reproducible byte-for-byte across runs.
+that was in force, or `null` when there was none.
+
+With a built engine, which a marketplace install does not include, call
+`runGate` and print its annotations and exit code: that path has no agent in
+the loop and gives the same answer every run. There is no `gate` CLI command
+(`vibe-sec gate` is an unknown command and exits 2). Without a built engine, do
+the gate by hand in this order: the fail-closed checks, the fold per the table,
+the two hard rules, then the exit code. Report only findings that are in
+`findings.jsonl`, and say it was an agent read.
 
 ## What to tell the user
 
