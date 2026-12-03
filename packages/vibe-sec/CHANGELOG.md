@@ -5,8 +5,43 @@ Tag convention: `vibe-sec-vX.Y.Z`.
 
 ## [Unreleased]
 
+## [0.10.2] — 2026-12-02 — the gate fails closed
+
+From the December family review. One theme across nine fixes: "clean" and "did not look" were the same output, and several paths passed without looking. Patch release: no state file changes shape, and no command or flag is added.
+
+What changes for a project that passed before:
+
+- The gate exits 1 on a Critical in secret-detection at every tier.
+- The gate exits 2, with the reason, when it has no fresh audit to read or no tier.
+- `vibe-sec <anything that is not a command>` exits 2 instead of running the secrets scan.
+- `/vibe-sec:fix` changes nothing until you say yes to that change.
+
+### Fixed
+
+- **fix(gate):** a Critical in secret-detection fails every tier. It was mandatory only at Regulated, and one concern is floored at 0.5 inside an average over 9 to 11, so one committed key passed at Internal, Public-facing and Customer-facing SaaS. The Prototype rule (a Critical in concerns 1, 2 or 7 fails regardless) is now evaluated before out-of-scope concerns drop, so an unauthenticated LLM endpoint no longer passes because rate-limiting is skipped at Prototype. The formula, thresholds, mandatory lists and every score are unchanged. The gate names the findings behind its verdict.
+- **fix(gate):** exit 2 before any scoring when `audit.json` is missing or not JSON, carries no tier, names a tier that is not one of the five, is older than 24 hours, has no `findings.jsonl` beside it, or `findings.jsonl` holds a line the gate cannot read. A pinned tier waives none of these. Before, an audit with no findings file passed at 100%, a six-month-old audit passed, and a truncated findings line turned exit 1 into exit 0. An audit that finds nothing now leaves an empty `findings.jsonl` behind.
+- **fix(gate):** no tier is a tool error that asks for one. With no tier from the caller and none in the audit state the gate exits 2, names the five tiers and says it does not guess. It never defaults to Prototype.
+- **fix(cli):** an unknown command exits 2 before anything is read or written. `vibe-sec gate` used to fall through to the secrets scan and write the scan report over the audit state. The scan no longer overwrites an audit state: when its target file holds one, the report goes to `scan.json` beside it and stderr says so.
+- **fix(secrets):** the working tree is scanned when gitleaks is present. `gitleaks detect` reads git history only, so a folder that is not a repository reported clean and an uncommitted file was never read. The in-house tree scan now always runs and the two result sets are merged by location, so a secret both see is reported once.
+- **fix(secrets):** the gitleaks preview is masked. On the gitleaks path `preview` was the raw match, so the full credential was written to `.vibe-sec/state/audit.json` and printed under `--json`.
+- **fix(state):** `.vibe-sec/` ignores itself. The first write creates `.vibe-sec/.gitignore` holding `*`, so a blanket `git add .` no longer commits state. An existing `.gitignore` there is never rewritten.
+- **fix(deps):** an `npm audit` error object is a scan that did not run. With no lockfile, `npm audit --json` prints an error object that was read as a report with zero vulnerabilities.
+- **fix(fix):** `/vibe-sec:fix` shows every change as a diff and applies it only after a yes to that change. A bare run lists and changes nothing. `git rm --cached` runs only on files named to you and approved; it used to run on every added ignore pattern, which stages the deletion of tracked files. `--auto` narrows the offer and does not skip the yes. The dependency-bump and action-pin routes report "proposed", where they reported "applied" while applying nothing.
+- **fix(docs):** the SKILLs, the README and the plugin description say what an installed copy does. A marketplace install holds SKILLs and source and no built engine. When `dist/cli.js` is absent the agent does the work by reading the repo, says "Agent read, not the built engine", and never calls that deterministic. Five "lands in Phase 3/4" lines and the README's "Implementation pending" are gone.
+
+### If you are upgrading
+
+- **Check old reports for a raw credential.** A report written by an earlier version with gitleaks on PATH can hold one in `preview`. Delete `.vibe-sec/state/` and run the audit again. If that folder was ever committed, treat the credential as exposed and rotate it.
+- **Files already tracked under `.vibe-sec/` stay tracked.** New files there are ignored. To keep tracking part of it, edit `.vibe-sec/.gitignore`; the plugin leaves an existing one alone.
+
+### Also in this release
+
 - **docs(tiering):** `/research`'s domain-research dispatch carries `Dispatch tier: judgment`, and the guide gains the family model-tiering mapping note (vibe-plugins `docs/conventions/model-tiering-rfc.md`) plus a provenance rule: Claude Code can re-run cyber-flagged turns on a model other than the session's, so no vibe-sec artifact names the session model. From the Opus 5.5 board (2026-09-22, item 7) and the Sonnet 5.5 family plan.
-- **feat(brand):** vibe-sec mark, vibe family icon pass (on main since 2026-07-09, unreleased).
+- **feat(brand):** vibe-sec mark, vibe family icon pass (on main since 2026-07-09).
+- **ci:** static plugin check on every push and pull request (frontmatter, command shadowing, version pair).
+- **chore(scripts):** the two ground-truth harness scripts find their target repos under `VIBE_SEC_GT_PROJECTS`, or `~/Projects`. They carried a personal user path.
+
+577 tests green with the standalone CLI built (495 at 0.10.1). Without the build step four standalone-CLI parity tests skip.
 
 ## [0.10.1] — 2026-10-02 — rate-limiting: project-local guard helpers
 
